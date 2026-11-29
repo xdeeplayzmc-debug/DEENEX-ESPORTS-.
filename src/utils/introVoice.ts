@@ -1,3 +1,5 @@
+const INTRO_VOICE_URL = '/assets/deenex-intro.mp3';
+
 let introPlayedThisLoad = false;
 let splashClosed = false;
 let unlockArmed = false;
@@ -5,18 +7,20 @@ let activeUnlockCleanup: (() => void) | null = null;
 let pendingSpeechText: string | null = null;
 let pendingMode: 'intro' | 'notification' = 'intro';
 let lastSpeakAttemptMs = 0;
+let activeIntroAudio: HTMLAudioElement | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeSourceNode: AudioBufferSourceNode | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 let introSpeakingNow = false;
 
-const blockedListeners = new Set<(blocked: boolean) => void>();
+const introStartCallbacks = new Set<() => void>();
 const introEndCallbacks = new Set<() => void>();
 
-function notifyBlockedState(blocked: boolean): void {
-  blockedListeners.forEach((cb) => {
+function notifyIntroStarted(): void {
+  introSpeakingNow = true;
+  introStartCallbacks.forEach((cb) => {
     try {
-      cb(blocked);
+      cb();
     } catch {
       // Ignore listener errors
     }
@@ -34,10 +38,10 @@ function notifyIntroFinished(): void {
   });
 }
 
-export function subscribeIntroAudioBlocked(cb: (blocked: boolean) => void): () => void {
-  blockedListeners.add(cb);
+export function subscribeIntroVoiceStarted(cb: () => void): () => void {
+  introStartCallbacks.add(cb);
   return () => {
-    blockedListeners.delete(cb);
+    introStartCallbacks.delete(cb);
   };
 }
 
@@ -150,37 +154,86 @@ function getSharedAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
-/**
- * Clean, subtle cinema sub-whoosh matching the opening atmosphere without buzz or distortion.
- */
-function playCleanCinemaSubWhoosh(ctx: AudioContext): void {
-  if (ctx.state !== 'running') return;
-  try {
-    const now = ctx.currentTime;
-
-    const subOsc = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    subOsc.type = 'sine';
-    subOsc.frequency.setValueAtTime(70, now);
-    subOsc.frequency.exponentialRampToValueAtTime(32, now + 0.45);
-
-    subGain.gain.setValueAtTime(0.001, now);
-    subGain.gain.linearRampToValueAtTime(0.18, now + 0.04);
-    subGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.5);
-
-    subOsc.connect(subGain);
-    subGain.connect(ctx.destination);
-
-    subOsc.start(now);
-    subOsc.stop(now + 0.52);
-  } catch {
-    // Ignore audio errors
+function clearUnlockListeners(): void {
+  if (activeUnlockCleanup) {
+    activeUnlockCleanup();
+    activeUnlockCleanup = null;
   }
+  unlockArmed = false;
 }
 
 /**
- * Fetches and caches the server-synthesized Gemini TTS WAV audio when available.
+ * Plays the bundled male robotic hard "DeeNex Esports" intro MP3 automatically.
+ * Stops cleanly as soon as it ends or when the splash completes.
  */
+async function playRoboticBrandAudio(
+  isIntro: boolean,
+  onFinished?: () => void,
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (isIntro && splashClosed) return false;
+
+  try {
+    if (activeIntroAudio) {
+      activeIntroAudio.pause();
+      activeIntroAudio.currentTime = 0;
+      activeIntroAudio = null;
+    }
+
+    const audio = new Audio(INTRO_VOICE_URL);
+    audio.preload = 'auto';
+    audio.volume = 1.0;
+    activeIntroAudio = audio;
+
+    if (isIntro) {
+      notifyIntroStarted();
+    }
+
+    audio.onended = () => {
+      if (activeIntroAudio === audio) {
+        activeIntroAudio = null;
+      }
+      if (isIntro) {
+        introPlayedThisLoad = true;
+        notifyIntroFinished();
+      }
+      if (onFinished) onFinished();
+    };
+
+    audio.onerror = () => {
+      if (activeIntroAudio === audio) {
+        activeIntroAudio = null;
+      }
+      if (isIntro) {
+        notifyIntroFinished();
+      }
+      if (onFinished) onFinished();
+    };
+
+    await audio.play();
+
+    // If splash closed or audio was aborted while play() promise was pending, stop immediately
+    if (isIntro && (splashClosed || activeIntroAudio !== audio)) {
+      audio.pause();
+      audio.currentTime = 0;
+      return false;
+    }
+
+    if (isIntro) {
+      introPlayedThisLoad = true;
+    }
+    clearUnlockListeners();
+    pendingSpeechText = null;
+    return true;
+  } catch {
+    if (isIntro) {
+      notifyIntroFinished();
+    }
+    activeIntroAudio = null;
+    return false;
+  }
+}
+
 function fetchServerVoiceWav(text: string): Promise<ArrayBuffer | null> {
   const key = text.toLowerCase();
   const existing = rawWavCache.get(key);
@@ -216,17 +269,9 @@ function fetchServerVoiceWav(text: string): Promise<ArrayBuffer | null> {
   return promise;
 }
 
-/**
- * Plays the decoded vocal AudioBuffer cleanly with warm natural low-end and subtle room ambience.
- */
-async function playCleanVoiceBuffer(
-  wavBytes: ArrayBuffer,
-  isIntro: boolean,
-  onFinished?: () => void,
-): Promise<boolean> {
+async function playServerWavBuffer(wavBytes: ArrayBuffer): Promise<boolean> {
   const ctx = getSharedAudioContext();
   if (!ctx) return false;
-
   if (ctx.state === 'suspended') {
     try {
       await ctx.resume();
@@ -235,80 +280,22 @@ async function playCleanVoiceBuffer(
     }
   }
   if (ctx.state !== 'running') return false;
-  if (isIntro && splashClosed) return false;
 
   try {
     const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
-    if (isIntro && splashClosed) return false;
-    const now = ctx.currentTime;
-
-    playCleanCinemaSubWhoosh(ctx);
-
     const source = ctx.createBufferSource();
     source.buffer = decoded;
-    source.playbackRate.value = 1.0;
+    source.playbackRate.value = 0.92;
     activeSourceNode = source;
-    if (isIntro) {
-      introSpeakingNow = true;
-      notifyBlockedState(false);
-    }
-
-    const warmBass = ctx.createBiquadFilter();
-    warmBass.type = 'lowshelf';
-    warmBass.frequency.setValueAtTime(150, now);
-    warmBass.gain.setValueAtTime(3.5, now);
-
-    const echoDelay = ctx.createDelay(0.4);
-    echoDelay.delayTime.setValueAtTime(0.095, now);
-
-    const echoFilter = ctx.createBiquadFilter();
-    echoFilter.type = 'lowpass';
-    echoFilter.frequency.setValueAtTime(900, now);
-
-    const echoFeedback = ctx.createGain();
-    echoFeedback.gain.setValueAtTime(0.08, now);
-
-    const echoWet = ctx.createGain();
-    echoWet.gain.setValueAtTime(0.10, now);
-
-    const masterOut = ctx.createGain();
-    masterOut.gain.setValueAtTime(1.05, now);
-
-    source.connect(warmBass);
-    warmBass.connect(masterOut);
-    warmBass.connect(echoDelay);
-    echoDelay.connect(echoFilter);
-    echoFilter.connect(echoWet);
-    echoWet.connect(masterOut);
-    echoFilter.connect(echoFeedback);
-    echoFeedback.connect(echoDelay);
-
-    masterOut.connect(ctx.destination);
-
+    source.connect(ctx.destination);
     source.onended = () => {
       if (activeSourceNode === source) activeSourceNode = null;
-      if (isIntro) notifyIntroFinished();
-      if (onFinished) onFinished();
     };
-
-    source.start(now + 0.08);
-
-    if (isIntro) introPlayedThisLoad = true;
-    clearUnlockListeners();
-    pendingSpeechText = null;
+    source.start();
     return true;
   } catch {
-    if (isIntro) notifyIntroFinished();
     return false;
   }
-}
-
-function clearUnlockListeners(): void {
-  if (activeUnlockCleanup) {
-    activeUnlockCleanup();
-    activeUnlockCleanup = null;
-  }
-  unlockArmed = false;
 }
 
 function normalizeSpokenBrand(raw: string): string {
@@ -319,205 +306,74 @@ function normalizeSpokenBrand(raw: string): string {
     .trim();
 }
 
-function speakFallbackSpeechSynthesis(
-  text: string,
-  options: { isIntro?: boolean; onFinished?: () => void },
-): void {
-  const { isIntro = false, onFinished } = options;
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    if (onFinished) onFinished();
-    return;
-  }
-  if (isIntro && splashClosed) return;
-
+function speakNotificationSpeechSynthesis(text: string): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   const synth = window.speechSynthesis;
   const cleanText = normalizeSpokenBrand(text);
-  if ((synth.speaking || synth.pending) && activeUtterance?.text === cleanText) {
-    return;
-  }
-
   const utterance = new SpeechSynthesisUtterance(cleanText);
   activeUtterance = utterance;
 
   const voices = synth.getVoices();
   const deepVoice = selectDeepMaleVoice(voices);
-
   if (deepVoice) {
     utterance.voice = deepVoice;
     utterance.lang = deepVoice.lang;
   } else {
     utterance.lang = 'en-US';
   }
-
-  utterance.pitch = 0.40;
-  utterance.rate = 0.85;
+  utterance.pitch = 0.38;
+  utterance.rate = 0.86;
   utterance.volume = 1;
-
-  let started = false;
-
-  utterance.onstart = () => {
-    if (isIntro && splashClosed) {
-      try {
-        synth.cancel();
-      } catch {
-        // Ignore
-      }
-      return;
-    }
-    started = true;
-    pendingSpeechText = null;
-    if (isIntro) {
-      introPlayedThisLoad = true;
-      introSpeakingNow = true;
-      notifyBlockedState(false);
-    }
-    clearUnlockListeners();
-    const ctx = getSharedAudioContext();
-    if (ctx) {
-      if (ctx.state === 'suspended') {
-        void ctx.resume().then(() => playCleanCinemaSubWhoosh(ctx)).catch(() => {});
-      } else {
-        playCleanCinemaSubWhoosh(ctx);
-      }
-    }
-  };
 
   utterance.onend = () => {
     if (activeUtterance === utterance) activeUtterance = null;
-    if (isIntro) notifyIntroFinished();
-    if (onFinished) onFinished();
   };
-
   utterance.onerror = () => {
     if (activeUtterance === utterance) activeUtterance = null;
-    if (isIntro && started) notifyIntroFinished();
-    if (!started) {
-      if (isIntro && splashClosed) return;
-      pendingSpeechText = cleanText;
-      if (isIntro) notifyBlockedState(true);
-      armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
-    }
-    if (onFinished) onFinished();
   };
 
   try {
     if (synth.speaking || synth.pending) {
       synth.cancel();
       window.setTimeout(() => {
-        if (isIntro && splashClosed) return;
         try {
           synth.speak(utterance);
         } catch {
-          if (!isIntro || !splashClosed) {
-            pendingSpeechText = cleanText;
-            if (isIntro) notifyBlockedState(true);
-            armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
-          }
+          // Ignore
         }
       }, 45);
     } else {
       synth.speak(utterance);
     }
   } catch {
-    if (!isIntro || !splashClosed) {
-      pendingSpeechText = cleanText;
-      if (isIntro) notifyBlockedState(true);
-      armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
-    }
-    return;
+    // Ignore
   }
-
-  window.setTimeout(() => {
-    if (!started && (!isIntro || (!introPlayedThisLoad && !splashClosed))) {
-      if (!synth.speaking) {
-        pendingSpeechText = cleanText;
-        if (isIntro) notifyBlockedState(true);
-        armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
-      } else {
-        if (isIntro) {
-          introPlayedThisLoad = true;
-          introSpeakingNow = true;
-          notifyBlockedState(false);
-        }
-        clearUnlockListeners();
-      }
-    }
-  }, 350);
 }
 
-async function speakCleanVoice(
-  text: string,
-  options: {
-    isIntro?: boolean;
-    force?: boolean;
-    bedMode?: 'intro' | 'notification';
-    onFinished?: () => void;
-  } = {},
-): Promise<void> {
-  const { isIntro = false, force = false, bedMode = 'intro', onFinished } = options;
-  if (typeof window === 'undefined') return;
-  if (isIntro && (splashClosed || (!force && introPlayedThisLoad))) return;
-
-  const cleanText = normalizeSpokenBrand(text);
-  const key = cleanText.toLowerCase();
-  const now = Date.now();
-  if (!force && !onFinished && now - lastSpeakAttemptMs < 550) return;
-  lastSpeakAttemptMs = now;
-
-  if (resolvedWavCache.has(key)) {
-    const cachedWav = resolvedWavCache.get(key) ?? null;
-    if (cachedWav) {
-      const played = await playCleanVoiceBuffer(cachedWav, isIntro, onFinished);
-      if (played) return;
-      if (isIntro && splashClosed) return;
-      pendingSpeechText = cleanText;
-      pendingMode = bedMode;
-      if (isIntro) notifyBlockedState(true);
-      armFirstGestureFallback(isIntro, bedMode);
-      return;
-    }
-    speakFallbackSpeechSynthesis(cleanText, { isIntro, onFinished });
-    return;
-  }
-
-  const wavBytes = await fetchServerVoiceWav(cleanText);
-  if (wavBytes) {
-    const played = await playCleanVoiceBuffer(wavBytes, isIntro, onFinished);
-    if (played) return;
-    if (isIntro && splashClosed) return;
-
-    pendingSpeechText = cleanText;
-    pendingMode = bedMode;
-    if (isIntro) notifyBlockedState(true);
-    armFirstGestureFallback(isIntro, bedMode);
-    return;
-  }
-
-  speakFallbackSpeechSynthesis(cleanText, { isIntro, onFinished });
-}
-
-function armFirstGestureFallback(isIntro: boolean, bedMode: 'intro' | 'notification'): void {
+function armFirstGestureFallback(mode: 'intro' | 'notification', text?: string): void {
   if (typeof window === 'undefined' || unlockArmed) return;
-  if (isIntro && (splashClosed || (introPlayedThisLoad && !pendingSpeechText))) return;
+  if (mode === 'intro' && (splashClosed || introPlayedThisLoad)) return;
   unlockArmed = true;
-  pendingMode = bedMode;
+  pendingMode = mode;
+  if (text) pendingSpeechText = text;
 
   const handleFirstInteraction = () => {
-    const mode = pendingMode;
-    const queued = pendingSpeechText || 'Dee Nex Esports.';
+    const activeMode = pendingMode;
+    const queued = pendingSpeechText;
     clearUnlockListeners();
     pendingSpeechText = null;
-    if (mode === 'intro' && splashClosed) return;
 
-    const ctx = getSharedAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
+    if (activeMode === 'intro') {
+      if (splashClosed || introPlayedThisLoad) return;
+      void playRoboticBrandAudio(true);
+      return;
     }
-    void speakCleanVoice(queued, {
-      isIntro: mode === 'intro',
-      force: true,
-      bedMode: mode,
-    });
+
+    if (queued) {
+      void playRoboticBrandAudio(false, () => {
+        void announceNotificationBody(queued);
+      });
+    }
   };
 
   const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown'];
@@ -532,58 +388,89 @@ function armFirstGestureFallback(isIntro: boolean, bedMode: 'intro' | 'notificat
   };
 }
 
-/**
- * Speaks "DeeNex Esports" cleanly during the loading screen.
- */
-export function triggerIntroVoiceOnLoad(): void {
-  if (typeof window === 'undefined' || introPlayedThisLoad || splashClosed) return;
-  void fetchServerVoiceWav('Dee Nex Esports.');
-  if ('speechSynthesis' in window && window.speechSynthesis.getVoices().length === 0) {
-    let kicked = false;
-    const kick = () => {
-      if (kicked || introPlayedThisLoad || splashClosed) return;
-      kicked = true;
-      window.speechSynthesis.removeEventListener('voiceschanged', kick);
-      void speakCleanVoice('Dee Nex Esports.', { isIntro: true, bedMode: 'intro' });
-    };
-    window.speechSynthesis.addEventListener('voiceschanged', kick);
-    window.setTimeout(kick, 200);
-    return;
+async function announceNotificationBody(notificationSpeech: string): Promise<void> {
+  const key = notificationSpeech.toLowerCase();
+  const cached = resolvedWavCache.has(key)
+    ? resolvedWavCache.get(key) ?? null
+    : await fetchServerVoiceWav(notificationSpeech);
+
+  if (cached) {
+    const ok = await playServerWavBuffer(cached);
+    if (ok) return;
   }
-  void speakCleanVoice('Dee Nex Esports.', { isIntro: true, bedMode: 'intro' });
+  speakNotificationSpeechSynthesis(notificationSpeech);
 }
 
 /**
- * Plays "DeeNex Esports" immediately when the user taps the loading screen.
+ * Automatically plays the male robotic hard "DeeNex Esports" sound on the loading screen.
+ * Stops completely when finished or when splash closes.
+ */
+export function triggerIntroVoiceOnLoad(): void {
+  if (typeof window === 'undefined' || introPlayedThisLoad || splashClosed) return;
+  const now = Date.now();
+  if (now - lastSpeakAttemptMs < 350) return;
+  lastSpeakAttemptMs = now;
+
+  void (async () => {
+    const played = await playRoboticBrandAudio(true);
+    if (!played && !splashClosed && !introPlayedThisLoad) {
+      armFirstGestureFallback('intro');
+    }
+  })();
+}
+
+/**
+ * Plays the robotic "DeeNex Esports" intro sound if tapped while splash is still visible.
  */
 export function playIntroVoiceFromGesture(): boolean {
-  if (introPlayedThisLoad || splashClosed) return false;
-  pendingSpeechText = null;
+  if (introPlayedThisLoad || splashClosed || introSpeakingNow) return false;
   clearUnlockListeners();
-  notifyBlockedState(false);
-  const ctx = getSharedAudioContext();
-  if (ctx && ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
-  void speakCleanVoice('Dee Nex Esports.', {
-    isIntro: true,
-    force: true,
-    bedMode: 'intro',
-  });
+  pendingSpeechText = null;
+  void playRoboticBrandAudio(true);
   return true;
 }
 
 /**
- * Prevents any new intro audio/listeners from firing after the loading screen closes.
+ * Temporarily aborts in-flight intro playback during React StrictMode unmount without permanently
+ * marking the splash session closed.
+ */
+export function pauseIntroForRemount(): void {
+  introSpeakingNow = false;
+  lastSpeakAttemptMs = 0;
+  if (pendingMode === 'intro') {
+    pendingSpeechText = null;
+    clearUnlockListeners();
+  }
+  if (activeIntroAudio) {
+    try {
+      activeIntroAudio.pause();
+      activeIntroAudio.currentTime = 0;
+    } catch {
+      // Ignore
+    }
+    activeIntroAudio = null;
+  }
+}
+
+/**
+ * Stops all loading-screen intro audio and clears pending intro listeners once splash finishes.
  */
 export function stopIntroSoundOnSplashComplete(): void {
   splashClosed = true;
   introPlayedThisLoad = true;
   introSpeakingNow = false;
-  notifyBlockedState(false);
   if (pendingMode === 'intro') {
     pendingSpeechText = null;
     clearUnlockListeners();
+  }
+  if (activeIntroAudio) {
+    try {
+      activeIntroAudio.pause();
+      activeIntroAudio.currentTime = 0;
+    } catch {
+      // Ignore
+    }
+    activeIntroAudio = null;
   }
 }
 
@@ -661,7 +548,7 @@ export function playJoinCelebrationSound(): void {
 }
 
 /**
- * Plays the loading screen "Dee Nex Esports" sound first, then announces the notification.
+ * Plays the loading screen robotic "DeeNex Esports" sound first, then announces the notification.
  */
 export function playNotificationVoice(title: string, message: string): void {
   if (typeof window === 'undefined') return;
@@ -669,26 +556,12 @@ export function playNotificationVoice(title: string, message: string): void {
   const safeMsg = normalizeSpokenBrand(message).slice(0, 160);
   const notificationSpeech = safeMsg ? `${safeTitle}. ${safeMsg}.` : `${safeTitle}.`;
 
-  const ctx = getSharedAudioContext();
-  if (ctx && ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
-
-  const cachedBrandWav = resolvedWavCache.get('dee nex esports.') ?? null;
-  if (cachedBrandWav) {
-    void playCleanVoiceBuffer(cachedBrandWav, false, () => {
-      void speakCleanVoice(notificationSpeech, {
-        isIntro: false,
-        force: true,
-        bedMode: 'notification',
-      });
+  void (async () => {
+    const playedBrand = await playRoboticBrandAudio(false, () => {
+      void announceNotificationBody(notificationSpeech);
     });
-    return;
-  }
-
-  void speakCleanVoice(`Dee Nex Esports. ${notificationSpeech}`, {
-    isIntro: false,
-    force: true,
-    bedMode: 'notification',
-  });
+    if (!playedBrand) {
+      armFirstGestureFallback('notification', notificationSpeech);
+    }
+  })();
 }
