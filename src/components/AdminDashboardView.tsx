@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Ban,
+  BellRing,
   Calendar,
   CheckCircle2,
   Clock,
@@ -676,7 +677,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { key: 'tournaments', label: 'Tournaments' },
     { key: 'rooms', label: 'Room ID & Pass' },
     { key: 'registrations', label: `Registrations (${pendingCount})` },
-    { key: 'announcements', label: 'Announcements' },
+    { key: 'announcements', label: 'Notifications' },
     { key: 'results', label: 'Results & Rewards' },
     { key: 'users', label: 'Users' },
   ];
@@ -778,6 +779,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   {clearingRunning ? 'Clearing...' : 'Clear Running Matches'}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setSection('announcements')}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <BellRing className="w-4 h-4 text-blue-400" />
+                Send Notification
+              </button>
               <button
                 type="button"
                 onClick={() => setSection('tournaments')}
@@ -1581,7 +1590,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </select>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 allow-room-copy">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
                     Custom Room ID
@@ -1765,10 +1774,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               onChange={(e) => setRegStatusFilter(e.target.value)}
               className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
             >
-              <option value="ALL">All Statuses</option>
+              <option value="ALL">All Active Requests</option>
               <option value="Pending">Pending</option>
               <option value="Approved">Approved</option>
-              <option value="Rejected">Rejected</option>
             </select>
           </div>
 
@@ -1831,10 +1839,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void updateRegistrationStatus(docId, 'Rejected')}
+                        title="Reject request, refund any entry coins, and automatically delete"
                         className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" />
-                        Reject
+                        Reject &amp; Delete
                       </button>
                     </div>
                   </div>
@@ -1845,7 +1854,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {/* SECTION: ANNOUNCEMENTS */}
+      {/* SECTION: CUSTOM NOTIFICATIONS & ANNOUNCEMENTS */}
       {section === 'announcements' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
@@ -1853,19 +1862,60 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             className="lg:col-span-5 bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4"
           >
             <div className="flex items-center gap-2">
-              <Megaphone className="w-5 h-5 text-blue-400" />
-              <h2 className="font-display text-xl font-bold text-white">Send Announcement</h2>
+              <BellRing className="w-5 h-5 text-blue-400" />
+              <h2 className="font-display text-xl font-bold text-white">
+                Send Custom Notification to All Users
+              </h2>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Instantly pushes a live in-app alert banner, chime, notification center item, and browser push notification to every user on the app or website.
+            </p>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                {
+                  label: 'Room Live',
+                  title: 'Room ID & Password Live',
+                  msg: 'Custom Room ID and Password are now open in your Match Lobby. Join on time!',
+                  priority: 'Urgent' as const,
+                },
+                {
+                  label: 'Match Soon',
+                  title: 'Tournament Starting Soon',
+                  msg: 'Get ready warriors! Your match lobby opens in 10 minutes. Keep notifications on.',
+                  priority: 'Urgent' as const,
+                },
+                {
+                  label: 'New Match',
+                  title: 'New Free Tournament Open',
+                  msg: 'Registration is now open for our next Free Fire tournament. Claim your slot now!',
+                  priority: 'Normal' as const,
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setAnnTitle(preset.title);
+                    setAnnMsg(preset.msg);
+                    setAnnPriority(preset.priority);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#070910] hover:bg-slate-800 border border-slate-800 text-[11px] font-semibold text-blue-300 cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Target</label>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Audience</label>
                 <select
                   value={annTourneyId}
                   onChange={(e) => setAnnTourneyId(e.target.value)}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white"
                 >
-                  <option value="global">All Tournaments (Global)</option>
+                  <option value="global">Every App &amp; Website User (Global)</option>
                   {tournaments.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.title}
@@ -1880,15 +1930,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   onChange={(e) => setAnnPriority(e.target.value as 'Normal' | 'Urgent')}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white"
                 >
-                  <option value="Normal">Normal</option>
-                  <option value="Urgent">Urgent</option>
+                  <option value="Normal">Normal Notification</option>
+                  <option value="Urgent">Urgent Alert</option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Headline</label>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Notification Title
+                </label>
                 <input
                   type="text"
                   required
+                  minLength={2}
+                  maxLength={100}
                   value={annTitle}
                   onChange={(e) => setAnnTitle(e.target.value)}
                   placeholder="e.g. Custom Room Created"
@@ -1896,13 +1950,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Message</label>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Custom Message
+                </label>
                 <textarea
                   rows={3}
                   required
+                  minLength={4}
+                  maxLength={800}
                   value={annMsg}
                   onChange={(e) => setAnnMsg(e.target.value)}
-                  placeholder="Write match briefing or room alert..."
+                  placeholder="Write your custom notification for all users..."
                   className="w-full px-3 py-2 rounded-xl bg-[#070910] border border-slate-800 text-xs text-white"
                 />
               </div>
@@ -1910,35 +1968,47 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
             <button
               type="submit"
-              className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-sm font-semibold cursor-pointer"
+              className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
             >
-              Broadcast Announcement
+              <Megaphone className="w-4 h-4" />
+              Send Notification to All Users
             </button>
           </form>
 
           <div className="lg:col-span-7 space-y-3">
-            {announcements.map((a) => (
-              <div
-                key={a.id}
-                className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-4 flex items-start justify-between gap-4"
-              >
-                <div className="space-y-1">
-                  <p className="text-xs text-blue-300">
-                    {a.tournamentTitle} · {a.priority}
-                  </p>
-                  <h3 className="text-sm font-semibold text-white">{a.title}</h3>
-                  <p className="text-xs text-slate-400">{a.message}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void deleteAnnouncement(a.id)}
-                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 cursor-pointer"
-                  aria-label="Delete announcement"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-xl font-bold text-white">
+                Sent Notifications ({announcements.length})
+              </h3>
+            </div>
+            {announcements.length === 0 ? (
+              <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-8 text-center text-xs text-slate-400">
+                No notifications sent yet. Use the form on the left to notify all users.
               </div>
-            ))}
+            ) : (
+              announcements.map((a) => (
+                <div
+                  key={a.id}
+                  className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-4 flex items-start justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <p className="text-xs text-blue-300">
+                      {a.tournamentTitle} · {a.priority}
+                    </p>
+                    <h4 className="text-sm font-semibold text-white">{a.title}</h4>
+                    <p className="text-xs text-slate-400">{a.message}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteAnnouncement(a.id)}
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 cursor-pointer"
+                    aria-label="Delete notification"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

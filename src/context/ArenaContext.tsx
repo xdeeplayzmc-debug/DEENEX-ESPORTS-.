@@ -79,6 +79,7 @@ interface ArenaContextValue {
   notificationPref: NotificationPreference | null;
   matchReminders: MatchReminder[];
   activeMatchAlert: MatchReminder | null;
+  activeBroadcastAlert: Announcement | null;
   pushPermission: PushPermissionState;
   tournaments: Tournament[];
   myRegistrations: Registration[];
@@ -98,6 +99,7 @@ interface ArenaContextValue {
   disablePushReminders: () => Promise<void>;
   sendTestPushReminder: () => Promise<void>;
   dismissMatchReminder: (reminderId: string) => Promise<void>;
+  dismissBroadcastAlert: (announcementId: string) => void;
   adminUpdatePlayerCoins: (
     targetUid: string,
     action: AdminWalletAction,
@@ -213,6 +215,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [roomCredentialsByTournament, setRoomCredentialsByTournament] = useState<Record<string, RoomCredential>>({});
   const [results, setResults] = useState<TournamentResult[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [activeBroadcastAlert, setActiveBroadcastAlert] = useState<Announcement | null>(null);
 
   const [allRegistrations, setAllRegistrations] = useState<Registration[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
@@ -225,6 +228,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const seededOnceRef = useRef(false);
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const triggeredRemindersRef = useRef<Set<string>>(new Set());
+  const announcementsLoadedRef = useRef(false);
+  const seenAnnouncementIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     const id = Date.now();
@@ -232,6 +237,18 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setTimeout(() => {
       setToast((prev) => (prev && prev.id === id ? null : prev));
     }, 4500);
+  }, []);
+
+  const dismissBroadcastAlert = useCallback((announcementId: string) => {
+    setActiveBroadcastAlert((prev) => (prev && prev.id === announcementId ? null : prev));
+    try {
+      const raw = localStorage.getItem('deenex_dismissed_broadcasts');
+      const existing: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+      const next = Array.from(new Set([...existing, announcementId])).slice(-50);
+      localStorage.setItem('deenex_dismissed_broadcasts', JSON.stringify(next));
+    } catch {
+      // Ignore storage error
+    }
   }, []);
 
   // Register VitePWA Service Worker for offline caching & Push Notifications
@@ -406,11 +423,70 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.LIST, 'results'),
     );
 
+    const getDismissedIds = (): Set<string> => {
+      try {
+        const raw = localStorage.getItem('deenex_dismissed_broadcasts');
+        return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+      } catch {
+        return new Set();
+      }
+    };
+
+    const getAnnCreatedMs = (ts: unknown): number => {
+      if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+      if (ts && typeof ts === 'object') {
+        const obj = ts as { toMillis?: () => number; seconds?: number };
+        if (typeof obj.toMillis === 'function') {
+          try {
+            return obj.toMillis();
+          } catch {
+            return 0;
+          }
+        }
+        if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+      }
+      return 0;
+    };
+
     const qAnn = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(40));
     const unsubA = onSnapshot(
       qAnn,
       (snap) => {
-        setAnnouncements(snap.docs.map((d) => ({ ...(d.data() as Announcement), id: d.id })));
+        const list = snap.docs.map((d) => ({ ...(d.data() as Announcement), id: d.id }));
+        setAnnouncements(list);
+
+        const dismissed = getDismissedIds();
+        if (!announcementsLoadedRef.current) {
+          announcementsLoadedRef.current = true;
+          for (const item of list) {
+            seenAnnouncementIdsRef.current.add(item.id);
+          }
+          const latest = list[0];
+          if (latest && !dismissed.has(latest.id)) {
+            const ageMs = Date.now() - getAnnCreatedMs(latest.createdAt);
+            if (ageMs >= 0 && ageMs <= 15 * 60 * 1000) {
+              setActiveBroadcastAlert(latest);
+            }
+          }
+          return;
+        }
+
+        for (const change of snap.docChanges()) {
+          if (change.type !== 'added') continue;
+          const ann = { ...(change.doc.data() as Announcement), id: change.doc.id };
+          if (seenAnnouncementIdsRef.current.has(ann.id)) continue;
+          seenAnnouncementIdsRef.current.add(ann.id);
+          if (dismissed.has(ann.id)) continue;
+
+          setActiveBroadcastAlert(ann);
+          playAlertChime();
+          showToast(`${ann.title}: ${ann.message}`, ann.priority === 'Urgent' ? 'error' : 'info');
+          void dispatchBrowserNotification(
+            ann.title,
+            ann.message,
+            ann.tournamentId === 'global' ? undefined : ann.tournamentId,
+          );
+        }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'announcements'),
     );
@@ -420,7 +496,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubR();
       unsubA();
     };
-  }, []);
+  }, [dispatchBrowserNotification, showToast]);
 
   // Authenticated player listeners
   useEffect(() => {
@@ -1049,6 +1125,22 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [authReady, user, isAdmin, results]);
 
+  // Automatically remove any legacy Rejected registrations from Firestore
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin || allRegistrations.length === 0) return;
+    const rejected = allRegistrations.filter((r) => r.status === 'Rejected');
+    if (rejected.length === 0) return;
+
+    const batch = writeBatch(db);
+    for (const reg of rejected) {
+      const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
+      batch.delete(doc(db, 'registrations', docId));
+    }
+    void batch.commit().catch(() => {
+      // Ignore transient batch cleanup error
+    });
+  }, [authReady, user, isAdmin, allRegistrations]);
+
   // Automatically grant Admin Panel access to Deeplayz_MC when primary admin / existing admin is online
   const grantedAdminDeeplayzRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -1610,36 +1702,72 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const regRef = doc(db, 'registrations', registrationDocId);
       try {
         let refundedAmount = 0;
+        let deletedOnReject = false;
+
         await runTransaction(db, async (tx) => {
           const regSnap = await tx.get(regRef);
           if (!regSnap.exists()) throw new Error('Registration not found.');
           const reg = regSnap.data() as Registration;
           const feePaid = typeof reg.entryFeePaid === 'number' ? reg.entryFeePaid : 0;
 
-          if (reg.status === 'Pending' && status === 'Rejected' && feePaid > 0) {
+          if (status === 'Rejected') {
+            const tourneyRef = doc(db, 'tournaments', reg.tournamentId);
             const playerRef = doc(db, 'users', reg.userId);
-            const playerSnap = await tx.get(playerRef);
+            const reminderRef = doc(db, 'users', reg.userId, 'reminders', reg.tournamentId);
+            const [tourneySnap, playerSnap, reminderSnap] = await Promise.all([
+              tx.get(tourneyRef),
+              tx.get(playerRef),
+              tx.get(reminderRef),
+            ]);
+
             if (playerSnap.exists()) {
               const pData = playerSnap.data() as UserProfile;
-              const currentBal = typeof pData.walletBalance === 'number' ? pData.walletBalance : 0;
-              const nextBal = currentBal + feePaid;
-              tx.update(playerRef, {
-                walletBalance: nextBal,
+              const currentJoined = typeof pData.totalJoined === 'number' ? pData.totalJoined : 0;
+              const nextJoined = reg.status !== 'Rejected' ? Math.max(0, currentJoined - 1) : currentJoined;
+
+              if (reg.status === 'Pending' && feePaid > 0) {
+                const currentBal = typeof pData.walletBalance === 'number' ? pData.walletBalance : 0;
+                const nextBal = currentBal + feePaid;
+                tx.update(playerRef, {
+                  walletBalance: nextBal,
+                  totalJoined: nextJoined,
+                  updatedAt: serverTimestamp(),
+                });
+                const txId = `refund_${reg.tournamentId}_${reg.userId}_${Date.now()}`;
+                tx.set(doc(db, 'users', reg.userId, 'walletTransactions', txId), {
+                  id: txId,
+                  userId: reg.userId,
+                  type: 'Refund',
+                  amount: feePaid,
+                  balanceAfter: nextBal,
+                  title: clampStr(`Entry Refund: ${reg.tournamentTitle}`, 120),
+                  referenceId: reg.tournamentId,
+                  createdAt: serverTimestamp(),
+                });
+                refundedAmount = feePaid;
+              } else if (nextJoined !== currentJoined) {
+                tx.update(playerRef, {
+                  totalJoined: nextJoined,
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+
+            if (tourneySnap.exists() && reg.status !== 'Rejected') {
+              const tData = tourneySnap.data() as Tournament;
+              const nextCount = Math.max(0, (tData.registeredCount || 0) - 1);
+              tx.update(tourneyRef, {
+                registeredCount: nextCount,
                 updatedAt: serverTimestamp(),
               });
-              const txId = `refund_${reg.tournamentId}_${reg.userId}`;
-              tx.set(doc(db, 'users', reg.userId, 'walletTransactions', txId), {
-                id: txId,
-                userId: reg.userId,
-                type: 'Refund',
-                amount: feePaid,
-                balanceAfter: nextBal,
-                title: clampStr(`Entry Refund: ${reg.tournamentTitle}`, 120),
-                referenceId: reg.tournamentId,
-                createdAt: serverTimestamp(),
-              });
-              refundedAmount = feePaid;
             }
+
+            if (reminderSnap.exists()) {
+              tx.delete(reminderRef);
+            }
+            tx.delete(regRef);
+            deletedOnReject = true;
+            return;
           }
 
           tx.update(regRef, {
@@ -1649,8 +1777,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
 
         showToast(
-          refundedAmount > 0
-            ? `Registration rejected and ${refundedAmount.toLocaleString()} Coins refunded to player wallet.`
+          deletedOnReject
+            ? refundedAmount > 0
+              ? `Registration rejected, removed, and ${refundedAmount.toLocaleString()} Coins refunded to player wallet.`
+              : 'Registration rejected and automatically removed.'
             : `Registration ${status.toLowerCase()}.`,
           'success',
         );
@@ -1682,7 +1812,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           createdBy: user.uid,
           createdAt: serverTimestamp(),
         });
-        showToast('Announcement broadcasted.', 'success');
+        showToast('Custom notification broadcasted to all users.', 'success');
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `announcements/${id}`);
       }
@@ -2001,6 +2131,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         notificationPref,
         matchReminders,
         activeMatchAlert,
+        activeBroadcastAlert,
         pushPermission,
         tournaments,
         myRegistrations,
@@ -2020,6 +2151,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         disablePushReminders,
         sendTestPushReminder,
         dismissMatchReminder,
+        dismissBroadcastAlert,
         adminUpdatePlayerCoins,
         deletePlayerAccount,
         registerForTournament,

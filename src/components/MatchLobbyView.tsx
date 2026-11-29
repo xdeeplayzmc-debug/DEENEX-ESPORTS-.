@@ -448,7 +448,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                       Your slot is approved! The admin has not published the Custom Room ID and Password yet. Check back 5 minutes before match start.
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 allow-room-copy">
                       <button
                         type="button"
                         onClick={() => void handleCopy(roomCred.roomId, 'id')}
@@ -456,7 +456,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                       >
                         <div>
                           <p className="text-[11px] text-slate-400">Room ID (Tap to Copy)</p>
-                          <p className="font-mono text-base font-bold text-white tabular-nums">
+                          <p className="font-mono text-base font-bold text-white tabular-nums select-text">
                             {roomCred.roomId}
                           </p>
                         </div>
@@ -477,7 +477,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                       >
                         <div>
                           <p className="text-[11px] text-slate-400">Room Password (Tap to Copy)</p>
-                          <p className="font-mono text-base font-bold text-violet-300 tabular-nums">
+                          <p className="font-mono text-base font-bold text-violet-300 tabular-nums select-text">
                             {roomCred.roomPassword}
                           </p>
                         </div>

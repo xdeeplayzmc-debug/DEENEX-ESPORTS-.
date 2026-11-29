@@ -4,13 +4,11 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
-  Clock,
-  Coins,
-  Flame,
   Pencil,
   ShieldCheck,
   Trophy,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { Tournament, TournamentMode, TournamentStatus } from '../types';
@@ -61,16 +59,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     }
     return map;
   }, [myRegistrations]);
-
-  const featuredTournament = useMemo(() => {
-    return (
-      tournaments.find((t) => t.featured && t.status !== 'Completed') ||
-      tournaments.find((t) => t.status === 'Live') ||
-      tournaments.find((t) => t.status === 'Upcoming') ||
-      tournaments[0] ||
-      null
-    );
-  }, [tournaments]);
 
   const filteredTournaments = useMemo(() => {
     return tournaments.filter((t) => {
@@ -267,19 +255,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 Beginner Guidelines
               </button>
             )}
-            {user ? (
-              <button
-                type="button"
-                onClick={onGoToWallet}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-amber-500/40 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Coins className="w-4 h-4 text-amber-400" />
-                <span>Coin Wallet:</span>
-                <span className="font-mono font-bold text-amber-300 tabular-nums">
-                  {walletBalance.toLocaleString()} Coins
+            <button
+              type="button"
+              onClick={onGoToWallet}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-amber-500/40 text-amber-300 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Wallet className="w-4 h-4 text-amber-400" />
+              <span>Wallet</span>
+              {user && (
+                <span className="font-mono font-bold tabular-nums text-amber-200">
+                  · {walletBalance.toLocaleString()} Coins
                 </span>
-              </button>
-            ) : (
+              )}
+            </button>
+            {!user && (
               <button
                 type="button"
                 onClick={() => void signInWithGoogle()}
@@ -291,97 +280,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             )}
           </div>
         </div>
-
-        {featuredTournament && (
-          <div className="relative rounded-2xl overflow-hidden border border-slate-800/90 bg-[#0D101B] p-4 sm:p-5 esports-glow-purple">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl overflow-hidden border border-slate-800 bg-[#090B13] shrink-0">
-                  <BannerImage
-                    src={featuredTournament.bannerUrl}
-                    alt={featuredTournament.title}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-blue-300">
-                    <Flame className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                    <span className="truncate">
-                      Featured · {featuredTournament.mode} · {featuredTournament.mapName} · {featuredTournament.status}
-                    </span>
-                  </div>
-                  <h2 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-wide truncate">
-                    {featuredTournament.title}
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-                    <span>
-                      Reward Pool:{' '}
-                      <strong className="font-mono text-amber-300 tabular-nums">
-                        {featuredTournament.prizePool.toLocaleString()} Coins
-                      </strong>
-                    </span>
-                    <span>
-                      Entry:{' '}
-                      <strong className="font-mono text-blue-300 tabular-nums">
-                        {featuredTournament.entryFee === 0
-                          ? 'Free'
-                          : `${featuredTournament.entryFee.toLocaleString()} Coins`}
-                      </strong>
-                    </span>
-                    {(featuredTournament.perKill ?? 0) > 0 && (
-                      <span>
-                        Per Kill:{' '}
-                        <strong className="font-mono text-emerald-300 tabular-nums">
-                          {featuredTournament.perKill?.toLocaleString()} Coins
-                        </strong>
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1 text-slate-400">
-                      <Clock className="w-3 h-3 text-violet-400" />
-                      {featuredTournament.matchDate} · {featuredTournament.matchTime}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                <div className="text-left sm:text-right">
-                  <p className="text-[11px] text-slate-400">Slots</p>
-                  <p className="font-mono text-sm font-bold text-slate-100 tabular-nums">
-                    {featuredTournament.registeredCount}/{featuredTournament.totalSlots}
-                  </p>
-                </div>
-                {isAdmin && onEditTournament && (
-                  <button
-                    type="button"
-                    onClick={() => onEditTournament(featuredTournament)}
-                    className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    Edit
-                  </button>
-                )}
-                {regByTournament.has(featuredTournament.id) ? (
-                  <button
-                    type="button"
-                    onClick={() => onEnterLobby(featuredTournament.id)}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-blue-500/20 border border-blue-500/40 text-blue-200 text-xs font-semibold hover:bg-blue-500/30 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Open Lobby
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onJoinTournament(featuredTournament)}
-                    className="min-h-[42px] px-5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-xs font-semibold esports-glow-blue transition-all cursor-pointer whitespace-nowrap"
-                  >
-                    JOIN NOW
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
       </section>
 
       {/* Interactive Category & Status Filters */}

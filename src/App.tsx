@@ -3,13 +3,12 @@ import {
   Bell,
   BellRing,
   ClipboardCheck,
-  Coins,
   Home,
+  Megaphone,
   Shield,
   Swords,
   Trophy,
   User,
-  Wallet,
   X,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
@@ -32,7 +31,6 @@ import { AppTab, Tournament } from './types';
 const NAV_TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'register', label: 'Register', icon: ClipboardCheck },
-  { id: 'wallet', label: 'Wallet', icon: Wallet },
   { id: 'lobby', label: 'Lobby', icon: Swords },
   { id: 'rewards', label: 'Rewards', icon: Trophy },
   { id: 'profile', label: 'Profile', icon: User },
@@ -44,10 +42,11 @@ export default function App() {
     authReady,
     dataLoading,
     isAdmin,
-    walletBalance,
     announcements,
     activeMatchAlert,
+    activeBroadcastAlert,
     dismissMatchReminder,
+    dismissBroadcastAlert,
     toast,
     signInWithGoogle,
     authBusy,
@@ -72,6 +71,72 @@ export default function App() {
     };
     navigator.serviceWorker.addEventListener('message', handler);
     return () => navigator.serviceWorker.removeEventListener('message', handler);
+  }, []);
+
+  // Lock app-like viewport zoom & block web text copying except inputs and Room ID/Password
+  useEffect(() => {
+    const isCopyAllowedTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(target.closest('input, textarea, .allow-room-copy'));
+    };
+
+    const preventZoomGesture = (e: Event) => {
+      e.preventDefault();
+    };
+
+    const preventMultiTouchZoom = (e: TouchEvent) => {
+      if (e.touches.length > 1) {
+        e.preventDefault();
+      }
+    };
+
+    const preventWheelZoom = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+
+    const preventKeyZoom = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === '+' || e.key === '-' || e.key === '=' || e.key === '0')) {
+        e.preventDefault();
+      }
+    };
+
+    const preventUnwantedCopy = (e: ClipboardEvent) => {
+      if (isCopyAllowedTarget(e.target)) return;
+      const anchorNode = window.getSelection()?.anchorNode;
+      const anchorEl =
+        anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement ?? null;
+      if (anchorEl && anchorEl.closest('input, textarea, .allow-room-copy')) return;
+      e.preventDefault();
+    };
+
+    const preventContextMenu = (e: MouseEvent) => {
+      if (isCopyAllowedTarget(e.target)) return;
+      e.preventDefault();
+    };
+
+    document.addEventListener('gesturestart', preventZoomGesture, { passive: false });
+    document.addEventListener('gesturechange', preventZoomGesture, { passive: false });
+    document.addEventListener('gestureend', preventZoomGesture, { passive: false });
+    document.addEventListener('touchmove', preventMultiTouchZoom, { passive: false });
+    window.addEventListener('wheel', preventWheelZoom, { passive: false });
+    window.addEventListener('keydown', preventKeyZoom);
+    document.addEventListener('copy', preventUnwantedCopy);
+    document.addEventListener('cut', preventUnwantedCopy);
+    document.addEventListener('contextmenu', preventContextMenu);
+
+    return () => {
+      document.removeEventListener('gesturestart', preventZoomGesture);
+      document.removeEventListener('gesturechange', preventZoomGesture);
+      document.removeEventListener('gestureend', preventZoomGesture);
+      document.removeEventListener('touchmove', preventMultiTouchZoom);
+      window.removeEventListener('wheel', preventWheelZoom);
+      window.removeEventListener('keydown', preventKeyZoom);
+      document.removeEventListener('copy', preventUnwantedCopy);
+      document.removeEventListener('cut', preventUnwantedCopy);
+      document.removeEventListener('contextmenu', preventContextMenu);
+    };
   }, []);
 
   const handleJoinTournament = (tournament: Tournament) => {
@@ -154,18 +219,6 @@ export default function App() {
               )}
             </button>
 
-            {user && (
-              <button
-                type="button"
-                onClick={() => handleTabChange('wallet')}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-amber-500/40 text-amber-300 text-xs font-mono font-bold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Open Virtual Coin Wallet"
-              >
-                <Coins className="w-3.5 h-3.5 text-amber-400" />
-                {walletBalance.toLocaleString()} Coins
-              </button>
-            )}
-
             {isAdmin ? (
               <button
                 type="button"
@@ -191,6 +244,68 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-6 pb-24 md:pb-12">
+        {activeBroadcastAlert && (
+          <div
+            className={`mb-6 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+              activeBroadcastAlert.priority === 'Urgent'
+                ? 'bg-gradient-to-r from-amber-950/90 via-[#19121B] to-red-950/90 border-amber-500/50'
+                : 'bg-gradient-to-r from-blue-950/90 via-[#11152A] to-violet-950/90 border-blue-500/40 esports-glow-blue'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  activeBroadcastAlert.priority === 'Urgent'
+                    ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                    : 'bg-blue-500/20 border-blue-400/40 text-blue-300'
+                }`}
+              >
+                <Megaphone className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p
+                  className={`text-xs font-semibold ${
+                    activeBroadcastAlert.priority === 'Urgent' ? 'text-amber-300' : 'text-blue-300'
+                  }`}
+                >
+                  {activeBroadcastAlert.priority === 'Urgent'
+                    ? 'Urgent Admin Notification'
+                    : 'DEENEX Esports Notification'}{' '}
+                  · {activeBroadcastAlert.tournamentTitle}
+                </p>
+                <p className="text-sm font-bold text-white mt-0.5">
+                  {activeBroadcastAlert.title}
+                </p>
+                <p className="text-xs text-slate-200 mt-0.5 leading-relaxed">
+                  {activeBroadcastAlert.message}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {activeBroadcastAlert.tournamentId !== 'global' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleEnterLobby(activeBroadcastAlert.tournamentId);
+                    dismissBroadcastAlert(activeBroadcastAlert.id);
+                  }}
+                  className="min-h-[40px] px-4 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Open Lobby
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => dismissBroadcastAlert(activeBroadcastAlert.id)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {activeMatchAlert && (
           <div className="mb-6 bg-gradient-to-r from-blue-950/90 via-[#11152A] to-violet-950/90 border border-blue-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 esports-glow-blue">
             <div className="flex items-start sm:items-center gap-3">
@@ -335,12 +450,12 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Fixed 6-Tab Bottom Navigation Bar */}
+      {/* Mobile Fixed 5-Tab Bottom Navigation Bar */}
       <nav
         aria-label="Mobile bottom navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#090C15]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe"
       >
-        <div className="grid grid-cols-6 items-center h-16">
+        <div className="grid grid-cols-5 items-center h-16">
           {NAV_TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;

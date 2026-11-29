@@ -13,21 +13,42 @@
     color: #F1F5F9;
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    touch-action: pan-x pan-y;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
 
   body {
     background-color: #06070B;
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
+    touch-action: pan-x pan-y;
     -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
   }
 
   button,
   a,
-  select,
+  select {
+    touch-action: manipulation;
+  }
+
   input,
   textarea {
     touch-action: manipulation;
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
   }
+}
+
+.allow-room-copy,
+.allow-room-copy * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
 }
 
 .tabular-nums {

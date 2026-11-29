@@ -310,7 +310,7 @@ export const FloatingRoomWindow: React.FC<FloatingRoomWindowProps> = ({
             </button>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2.5 allow-room-copy">
             <p className="text-[11px] text-slate-400">
               Tap either box below to copy immediately and paste in Free Fire:
             </p>
@@ -327,7 +327,7 @@ export const FloatingRoomWindow: React.FC<FloatingRoomWindowProps> = ({
             >
               <div className="min-w-0">
                 <p className="text-[11px] text-slate-400">Room ID (Click to Copy)</p>
-                <p className="font-mono text-lg font-bold text-white tabular-nums truncate">
+                <p className="font-mono text-lg font-bold text-white tabular-nums truncate select-text">
                   {cred!.roomId || '—'}
                 </p>
               </div>
@@ -353,7 +353,7 @@ export const FloatingRoomWindow: React.FC<FloatingRoomWindowProps> = ({
             >
               <div className="min-w-0">
                 <p className="text-[11px] text-slate-400">Password (Click to Copy)</p>
-                <p className="font-mono text-lg font-bold text-violet-300 tabular-nums truncate">
+                <p className="font-mono text-lg font-bold text-violet-300 tabular-nums truncate select-text">
                   {cred!.roomPassword || '—'}
                 </p>
               </div>
