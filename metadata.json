@@ -1,0 +1,6 @@
+{
+  "name": "DEENEX ESPORTS",
+  "description": "Free Fire Tournament Management Platform — register for Solo, Duo, and Squad matches, access verified room credentials, track live lobbies, and view official prize leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,402 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Bell,
+  BellRing,
+  ClipboardCheck,
+  Coins,
+  Home,
+  Shield,
+  Swords,
+  Trophy,
+  User,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+import { AdminDashboardView } from './components/AdminDashboardView';
+import { BeginnerGuidelinesView } from './components/BeginnerGuidelinesView';
+import { BrandLogo } from './components/BrandLogo';
+import { FloatingRoomWindow } from './components/FloatingRoomWindow';
+import { HomeView } from './components/HomeView';
+import { MatchLobbyView } from './components/MatchLobbyView';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { ProfileView } from './components/ProfileView';
+import { RegisterView } from './components/RegisterView';
+import { RewardsView } from './components/RewardsView';
+import { SplashScreen } from './components/SplashScreen';
+import { WalletView } from './components/WalletView';
+import { useArena } from './context/ArenaContext';
+import { AppTab, Tournament } from './types';
+
+const NAV_TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'register', label: 'Register', icon: ClipboardCheck },
+  { id: 'wallet', label: 'Wallet', icon: Wallet },
+  { id: 'lobby', label: 'Lobby', icon: Swords },
+  { id: 'rewards', label: 'Rewards', icon: Trophy },
+  { id: 'profile', label: 'Profile', icon: User },
+];
+
+export default function App() {
+  const {
+    user,
+    authReady,
+    dataLoading,
+    isAdmin,
+    walletBalance,
+    announcements,
+    activeMatchAlert,
+    dismissMatchReminder,
+    toast,
+    signInWithGoogle,
+    authBusy,
+  } = useArena();
+
+  const prefersReduced = useReducedMotion();
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [preselectedTournamentId, setPreselectedTournamentId] = useState<string | null>(null);
+  const [selectedLobbyId, setSelectedLobbyId] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [floatingRoomOpen, setFloatingRoomOpen] = useState(false);
+  const [floatingRoomTid, setFloatingRoomTid] = useState<string | null>(null);
+  const [adminEditTournamentId, setAdminEditTournamentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const handler = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'DEENEX_OPEN_LOBBY' && event.data.tournamentId) {
+        setSelectedLobbyId(event.data.tournamentId);
+        setActiveTab('lobby');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handler);
+    return () => navigator.serviceWorker.removeEventListener('message', handler);
+  }, []);
+
+  const handleJoinTournament = (tournament: Tournament) => {
+    setPreselectedTournamentId(tournament.id);
+    setActiveTab('register');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleEnterLobby = (tournamentId: string) => {
+    setSelectedLobbyId(tournamentId);
+    setActiveTab('lobby');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleTabChange = (tab: AppTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  return (
+    <div className="min-h-screen bg-[#06070B] text-slate-100 flex flex-col">
+      <SplashScreen ready={authReady && !dataLoading} />
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-30 h-14 bg-[#06070B]/90 backdrop-blur-md border-b border-slate-800/80">
+        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => handleTabChange('home')}
+            className="text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-lg cursor-pointer shrink-0"
+          >
+            <BrandLogo compact />
+          </button>
+
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400"
+          >
+            {NAV_TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleTabChange(tab.id)}
+                  className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'border-blue-500 text-white font-semibold'
+                      : 'border-transparent hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => handleTabChange('guidelines')}
+              className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'guidelines'
+                  ? 'border-blue-500 text-white font-semibold'
+                  : 'border-transparent hover:text-white'
+              }`}
+            >
+              Guidelines
+            </button>
+          </nav>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
+              aria-label={`Notifications (${announcements.length})`}
+            >
+              <Bell className="w-5 h-5" />
+              {announcements.length > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-[10px] font-mono font-bold text-white flex items-center justify-center">
+                  {Math.min(9, announcements.length)}
+                </span>
+              )}
+            </button>
+
+            {user && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('wallet')}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-amber-500/40 text-amber-300 text-xs font-mono font-bold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Open Virtual Coin Wallet"
+              >
+                <Coins className="w-3.5 h-3.5 text-amber-400" />
+                {walletBalance.toLocaleString()} Coins
+              </button>
+            )}
+
+            {isAdmin ? (
+              <button
+                type="button"
+                onClick={() => handleTabChange(activeTab === 'admin' ? 'home' : 'admin')}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                {activeTab === 'admin' ? 'Player View' : 'Admin Panel'}
+              </button>
+            ) : !user ? (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                disabled={authBusy}
+                className="min-h-[40px] px-4 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {authBusy ? 'Signing In...' : 'Sign In'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Workspace */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 pt-6 pb-24 md:pb-12">
+        {activeMatchAlert && (
+          <div className="mb-6 bg-gradient-to-r from-blue-950/90 via-[#11152A] to-violet-950/90 border border-blue-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 esports-glow-blue">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-400/40 text-blue-300 flex items-center justify-center shrink-0">
+                <BellRing className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-blue-300">
+                  5-Minute Pre-Match Reminder
+                </p>
+                <p className="text-sm font-semibold text-white">
+                  {activeMatchAlert.tournamentTitle} starts soon — check your room details now.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleEnterLobby(activeMatchAlert.tournamentId)}
+                className="min-h-[40px] px-4 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Enter Match Lobby
+              </button>
+              <button
+                type="button"
+                onClick={() => void dismissMatchReminder(activeMatchAlert.id)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 cursor-pointer"
+                aria-label="Dismiss 5-minute match reminder"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <motion.div
+          key={activeTab}
+          initial={prefersReduced ? false : { opacity: 0.45, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.12, ease: 'easeOut' }}
+        >
+          {activeTab === 'home' && (
+            <HomeView
+              onJoinTournament={handleJoinTournament}
+              onEnterLobby={handleEnterLobby}
+              onGoToRewards={() => handleTabChange('rewards')}
+              onGoToWallet={() => handleTabChange('wallet')}
+              onGoToGuidelines={() => handleTabChange('guidelines')}
+              onOpenAdmin={() => handleTabChange('admin')}
+              onEditTournament={(t) => {
+                setAdminEditTournamentId(t.id);
+                handleTabChange('admin');
+              }}
+            />
+          )}
+          {activeTab === 'register' && (
+            <RegisterView
+              preselectedTournamentId={preselectedTournamentId}
+              onEnterLobby={handleEnterLobby}
+              onGoToWallet={() => handleTabChange('wallet')}
+              onGoToGuidelines={() => handleTabChange('guidelines')}
+            />
+          )}
+          {activeTab === 'wallet' && (
+            <WalletView onGoToRegister={() => handleTabChange('register')} />
+          )}
+          {activeTab === 'lobby' && (
+            <MatchLobbyView
+              selectedTournamentId={selectedLobbyId}
+              onGoToRegister={(tid) => {
+                if (tid) setPreselectedTournamentId(tid);
+                handleTabChange('register');
+              }}
+              onOpenFloatingRoom={(tid) => {
+                setFloatingRoomTid(tid);
+                setFloatingRoomOpen(true);
+              }}
+            />
+          )}
+          {activeTab === 'rewards' && <RewardsView />}
+          {activeTab === 'profile' && (
+            <ProfileView
+              onOpenAdmin={() => handleTabChange('admin')}
+              onEnterLobby={handleEnterLobby}
+              onGoToWallet={() => handleTabChange('wallet')}
+              onGoToGuidelines={() => handleTabChange('guidelines')}
+            />
+          )}
+          {activeTab === 'guidelines' && (
+            <BeginnerGuidelinesView
+              onGoToHome={() => handleTabChange('home')}
+              onGoToRegister={() => handleTabChange('register')}
+              onGoToProfile={() => handleTabChange('profile')}
+            />
+          )}
+          {activeTab === 'admin' && (
+            <AdminDashboardView
+              onBackToApp={() => handleTabChange('home')}
+              initialEditTournamentId={adminEditTournamentId}
+              onClearInitialEdit={() => setAdminEditTournamentId(null)}
+            />
+          )}
+        </motion.div>
+      </main>
+
+      {/* Desktop Footer */}
+      <footer className="hidden md:block border-t border-slate-800/80 py-6 px-6 text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <span>DEENEX ESPORTS — Free Fire Tournament Management Platform</span>
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => handleTabChange('home')}
+              className="hover:text-slate-300 cursor-pointer"
+            >
+              Tournaments
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('rewards')}
+              className="hover:text-slate-300 cursor-pointer"
+            >
+              Leaderboard
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('guidelines')}
+              className="hover:text-slate-300 cursor-pointer"
+            >
+              Beginner Guidelines
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('admin')}
+                className="hover:text-blue-300 cursor-pointer"
+              >
+                Admin Console
+              </button>
+            )}
+          </div>
+        </div>
+      </footer>
+
+      {/* Mobile Fixed 6-Tab Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile bottom navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#090C15]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe"
+      >
+        <div className="grid grid-cols-6 items-center h-16">
+          {NAV_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleTabChange(tab.id)}
+                className={`h-full flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  isActive ? 'text-blue-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">
+                  {tab.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Notifications Drawer */}
+      <NotificationsDrawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        announcements={announcements}
+        onGoToLobby={handleEnterLobby}
+      />
+
+      {/* Floating Quick Room ID & Password Window */}
+      <FloatingRoomWindow
+        open={floatingRoomOpen}
+        preferredTournamentId={floatingRoomTid}
+        onOpenChange={setFloatingRoomOpen}
+        onEnterLobby={handleEnterLobby}
+      />
+
+      {/* Offline Indicator */}
+      <OfflineIndicator />
+
+      {/* Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          className={`fixed top-16 right-4 left-4 sm:left-auto sm:max-w-sm z-50 px-4 py-3 rounded-xl border text-xs font-semibold shadow-2xl ${
+            toast.type === 'error'
+              ? 'bg-[#190D12] border-red-500/40 text-red-200'
+              : toast.type === 'success'
+                ? 'bg-[#0D1924] border-blue-500/40 text-blue-100'
+                : 'bg-[#0F1320] border-slate-700 text-slate-200'
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}
