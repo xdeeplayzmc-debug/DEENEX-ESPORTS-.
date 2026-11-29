@@ -1802,8 +1802,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <span>{reg.mode}</span>
                       </div>
                       <p className="text-sm font-semibold text-white">
-                        {reg.ign} ({reg.playerName}) —{' '}
-                        <span className="font-mono text-slate-300">UID {reg.ffUid}</span>
+                        {reg.playerName && reg.playerName !== reg.ign
+                          ? `${reg.ign} (${reg.playerName})`
+                          : reg.ign}{' '}
+                        — <span className="font-mono text-slate-300">UID {reg.ffUid}</span>
                       </p>
                       <div className="flex flex-wrap gap-3 text-xs text-slate-400">
                         {reg.teamName && <span>Team: {reg.teamName}</span>}
@@ -2233,7 +2235,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <optgroup label="Registered Match Players">
                         {selectedResRegs.map((r) => (
                           <option key={`reg_${r.userId}`} value={r.userId}>
-                            {r.ign} ({r.playerName}) — UID {r.ffUid}
+                            {r.playerName && r.playerName !== r.ign
+                              ? `${r.ign} (${r.playerName})`
+                              : r.ign}{' '}
+                            — UID {r.ffUid}
                           </option>
                         ))}
                       </optgroup>

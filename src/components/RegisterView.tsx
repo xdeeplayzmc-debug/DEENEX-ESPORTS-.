@@ -80,7 +80,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     user,
     userProfile,
     walletBalance,
-    userContact,
     tournaments,
     myRegistrations,
     signInWithGoogle,
@@ -95,10 +94,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   );
 
   const [selectedTournamentId, setSelectedTournamentId] = useState<string>('');
-  const [playerName, setPlayerName] = useState('');
   const [ffUid, setFfUid] = useState('');
   const [ign, setIgn] = useState('');
-  const [mobileNumber, setMobileNumber] = useState('');
   const [teamName, setTeamName] = useState('');
   const [teammate1, setTeammate1] = useState('');
   const [teammate2, setTeammate2] = useState('');
@@ -117,14 +114,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
   useEffect(() => {
     if (userProfile) {
-      setPlayerName((prev) => prev || userProfile.displayName || '');
       setIgn((prev) => prev || userProfile.ign || '');
       setFfUid((prev) => prev || userProfile.ffUid || '');
     }
-    if (userContact?.phone) {
-      setMobileNumber((prev) => prev || userContact.phone || '');
-    }
-  }, [userProfile, userContact]);
+  }, [userProfile]);
 
   const selectedTournament: Tournament | undefined = useMemo(
     () => openTournaments.find((t) => t.id === selectedTournamentId),
@@ -181,16 +174,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       showToast(msg, 'error');
       return;
     }
-    if (playerName.trim().length < 2) {
-      setFormError('Enter your player name (at least 2 characters).');
+    if (ign.trim().length < 2) {
+      setFormError('Enter your Free Fire ID Name (at least 2 characters).');
       return;
     }
     if (!UID_REGEX.test(ffUid.trim())) {
       setFormError('Free Fire UID must be 8 to 12 numeric digits.');
-      return;
-    }
-    if (ign.trim().length < 2) {
-      setFormError('Enter your Free Fire In-Game Name (IGN).');
       return;
     }
 
@@ -235,10 +224,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     try {
       const created = await registerForTournament({
         tournament: selectedTournament,
-        playerName: playerName.trim(),
         ffUid: ffUid.trim(),
         ign: ign.trim(),
-        mobileNumber: mobileNumber.trim(),
         teamName: selectedTournament.mode === 'SOLO' ? '' : teamName.trim(),
         teammateUids,
       });
@@ -288,7 +275,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               Tournament Registration
             </h1>
             <p className="text-sm text-slate-400">
-              Submit your Free Fire UID and squad roster. Duplicates are automatically blocked.
+              Enter only your Free Fire ID Name and UID to join. Duplicates are automatically blocked.
             </p>
           </div>
           {onGoToGuidelines && (
@@ -506,17 +493,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               )}
 
               <div className="space-y-1.5">
-                <label htmlFor="reg-player-name" className="block text-xs font-semibold text-slate-300">
-                  Player Name
+                <label htmlFor="reg-ign" className="block text-xs font-semibold text-slate-300">
+                  ID Name (In-Game Name)
                 </label>
                 <input
-                  id="reg-player-name"
+                  id="reg-ign"
                   type="text"
                   required
-                  value={playerName}
-                  onChange={(e) => setPlayerName(e.target.value)}
-                  placeholder="Full Name"
-                  maxLength={60}
+                  value={ign}
+                  onChange={(e) => setIgn(e.target.value)}
+                  placeholder="e.g. DNX_Vortex"
+                  maxLength={40}
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -534,36 +521,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   onChange={(e) => setFfUid(e.target.value.replace(/\D/g, '').slice(0, 12))}
                   placeholder="e.g. 2148905512"
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#070910] border border-slate-800 text-sm font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="reg-ign" className="block text-xs font-semibold text-slate-300">
-                  In-Game Name (IGN)
-                </label>
-                <input
-                  id="reg-ign"
-                  type="text"
-                  required
-                  value={ign}
-                  onChange={(e) => setIgn(e.target.value)}
-                  placeholder="e.g. DNX_Vortex"
-                  maxLength={40}
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="reg-phone" className="block text-xs font-semibold text-slate-300">
-                  Mobile Number <span className="text-slate-500">(optional)</span>
-                </label>
-                <input
-                  id="reg-phone"
-                  type="tel"
-                  value={mobileNumber}
-                  onChange={(e) => setMobileNumber(e.target.value.slice(0, 20))}
-                  placeholder="+91 9876543210"
-                  className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
                 />
               </div>
 

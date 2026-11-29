@@ -58,10 +58,10 @@ const REMINDER_LEAD_MS = 5 * 60 * 1000; // 5 minutes before match start
 
 interface RegisterPayload {
   tournament: Tournament;
-  playerName: string;
+  playerName?: string;
   ffUid: string;
   ign: string;
-  mobileNumber: string;
+  mobileNumber?: string;
   teamName: string;
   teammateUids: string[];
 }
@@ -1370,10 +1370,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             tournamentId: freshTourney.id,
             tournamentTitle: clampStr(freshTourney.title, 100),
             userId: user.uid,
-            playerName: clampStr(playerName, 60),
+            playerName: clampStr(playerName || ign, 60),
             ffUid: ffUid.trim(),
             ign: clampStr(ign, 40),
-            mobileNumber: clampStr(mobileNumber, 20),
+            mobileNumber: clampStr(mobileNumber || '', 20),
             mode: freshTourney.mode,
             teamName: freshTourney.mode === 'SOLO' ? '' : clampStr(teamName, 50),
             teammateUids: cleanTeammates,
