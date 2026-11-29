@@ -9,9 +9,11 @@ import {
   Swords,
   Trophy,
   User,
+  Volume2,
   X,
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
+import { playNotificationVoice } from './utils/introVoice';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { BeginnerGuidelinesView } from './components/BeginnerGuidelinesView';
 import { BrandLogo } from './components/BrandLogo';
@@ -294,6 +296,16 @@ export default function App() {
                   Open Lobby
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() =>
+                  playNotificationVoice(activeBroadcastAlert.title, activeBroadcastAlert.message)
+                }
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-slate-800/80 hover:bg-slate-800 text-blue-300 cursor-pointer"
+                aria-label="Hear notification voice"
+              >
+                <Volume2 className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => dismissBroadcastAlert(activeBroadcastAlert.id)}

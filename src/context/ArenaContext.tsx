@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
+import { playJoinCelebrationSound, playNotificationVoice } from '../utils/introVoice';
 import {
   User,
   onAuthStateChanged,
@@ -170,27 +171,6 @@ export const useArena = () => {
 
 function clampStr(val: string, max: number): string {
   return (val || '').trim().slice(0, max);
-}
-
-function playAlertChime() {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.36);
-  } catch {
-    // Ignore autoplay restriction
-  }
 }
 
 export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -479,7 +459,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (dismissed.has(ann.id)) continue;
 
           setActiveBroadcastAlert(ann);
-          playAlertChime();
+          playNotificationVoice(ann.title, ann.message);
           showToast(`${ann.title}: ${ann.message}`, ann.priority === 'Urgent' ? 'error' : 'info');
           void dispatchBrowserNotification(
             ann.title,
@@ -779,7 +759,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (pushActive) {
               await dispatchBrowserNotification(title, body, tournament.id);
             }
-            playAlertChime();
+            playNotificationVoice(title, body);
             showToast(title, 'info');
           } catch (err) {
             triggeredRemindersRef.current.delete(`sent:${tournament.id}`);
@@ -874,7 +854,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       'DEENEX ESPORTS — 5-Minute Match Alert Test',
       'Push reminders are active! You will be alerted 5 minutes before registered matches start.',
     );
-    playAlertChime();
+    playNotificationVoice('5-Minute Match Alert Test', 'Push reminders are active.');
     showToast('Test push notification sent.', 'success');
   }, [pushPermission, enablePushReminders, dispatchBrowserNotification, showToast]);
 
@@ -1442,6 +1422,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return { ...regData, id: regDocId };
         });
 
+        playJoinCelebrationSound();
         return createdReg;
       } catch (err) {
         if (
