@@ -8,6 +8,49 @@ let lastSpeakAttemptMs = 0;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeSourceNode: AudioBufferSourceNode | null = null;
 let sharedAudioCtx: AudioContext | null = null;
+let introSpeakingNow = false;
+
+const blockedListeners = new Set<(blocked: boolean) => void>();
+const introEndCallbacks = new Set<() => void>();
+
+function notifyBlockedState(blocked: boolean): void {
+  blockedListeners.forEach((cb) => {
+    try {
+      cb(blocked);
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+function notifyIntroFinished(): void {
+  introSpeakingNow = false;
+  introEndCallbacks.forEach((cb) => {
+    try {
+      cb();
+    } catch {
+      // Ignore listener errors
+    }
+  });
+}
+
+export function subscribeIntroAudioBlocked(cb: (blocked: boolean) => void): () => void {
+  blockedListeners.add(cb);
+  return () => {
+    blockedListeners.delete(cb);
+  };
+}
+
+export function subscribeIntroVoiceFinished(cb: () => void): () => void {
+  introEndCallbacks.add(cb);
+  return () => {
+    introEndCallbacks.delete(cb);
+  };
+}
+
+export function isIntroVoiceSpeaking(): boolean {
+  return introSpeakingNow;
+}
 
 const rawWavCache = new Map<string, Promise<ArrayBuffer | null>>();
 const resolvedWavCache = new Map<string, ArrayBuffer | null>();
@@ -108,6 +151,34 @@ function getSharedAudioContext(): AudioContext | null {
 }
 
 /**
+ * Clean, subtle cinema sub-whoosh matching the opening atmosphere without buzz or distortion.
+ */
+function playCleanCinemaSubWhoosh(ctx: AudioContext): void {
+  if (ctx.state !== 'running') return;
+  try {
+    const now = ctx.currentTime;
+
+    const subOsc = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(70, now);
+    subOsc.frequency.exponentialRampToValueAtTime(32, now + 0.45);
+
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.18, now + 0.04);
+    subGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.5);
+
+    subOsc.connect(subGain);
+    subGain.connect(ctx.destination);
+
+    subOsc.start(now);
+    subOsc.stop(now + 0.52);
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+/**
  * Fetches and caches the server-synthesized Gemini TTS WAV audio when available.
  */
 function fetchServerVoiceWav(text: string): Promise<ArrayBuffer | null> {
@@ -146,8 +217,7 @@ function fetchServerVoiceWav(text: string): Promise<ArrayBuffer | null> {
 }
 
 /**
- * Plays the decoded vocal AudioBuffer cleanly with warm natural low-end and subtle room ambience
- * without distorting or altering the voice character.
+ * Plays the decoded vocal AudioBuffer cleanly with warm natural low-end and subtle room ambience.
  */
 async function playCleanVoiceBuffer(
   wavBytes: ArrayBuffer,
@@ -172,18 +242,22 @@ async function playCleanVoiceBuffer(
     if (isIntro && splashClosed) return false;
     const now = ctx.currentTime;
 
+    playCleanCinemaSubWhoosh(ctx);
+
     const source = ctx.createBufferSource();
     source.buffer = decoded;
     source.playbackRate.value = 1.0;
     activeSourceNode = source;
+    if (isIntro) {
+      introSpeakingNow = true;
+      notifyBlockedState(false);
+    }
 
-    // Gentle warm low-end presence without distorting the natural voice
     const warmBass = ctx.createBiquadFilter();
     warmBass.type = 'lowshelf';
     warmBass.frequency.setValueAtTime(150, now);
     warmBass.gain.setValueAtTime(3.5, now);
 
-    // Subtle short studio ambience tail
     const echoDelay = ctx.createDelay(0.4);
     echoDelay.delayTime.setValueAtTime(0.095, now);
 
@@ -213,16 +287,18 @@ async function playCleanVoiceBuffer(
 
     source.onended = () => {
       if (activeSourceNode === source) activeSourceNode = null;
+      if (isIntro) notifyIntroFinished();
       if (onFinished) onFinished();
     };
 
-    source.start(now);
+    source.start(now + 0.08);
 
     if (isIntro) introPlayedThisLoad = true;
     clearUnlockListeners();
     pendingSpeechText = null;
     return true;
   } catch {
+    if (isIntro) notifyIntroFinished();
     return false;
   }
 }
@@ -259,6 +335,7 @@ function speakFallbackSpeechSynthesis(
   if ((synth.speaking || synth.pending) && activeUtterance?.text === cleanText) {
     return;
   }
+
   const utterance = new SpeechSynthesisUtterance(cleanText);
   activeUtterance = utterance;
 
@@ -272,9 +349,8 @@ function speakFallbackSpeechSynthesis(
     utterance.lang = 'en-US';
   }
 
-  // Natural deep baritone delivery without artificial synth buzz or distortion
-  utterance.pitch = 0.55;
-  utterance.rate = 0.88;
+  utterance.pitch = 0.40;
+  utterance.rate = 0.85;
   utterance.volume = 1;
 
   let started = false;
@@ -290,20 +366,35 @@ function speakFallbackSpeechSynthesis(
     }
     started = true;
     pendingSpeechText = null;
-    if (isIntro) introPlayedThisLoad = true;
+    if (isIntro) {
+      introPlayedThisLoad = true;
+      introSpeakingNow = true;
+      notifyBlockedState(false);
+    }
     clearUnlockListeners();
+    const ctx = getSharedAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().then(() => playCleanCinemaSubWhoosh(ctx)).catch(() => {});
+      } else {
+        playCleanCinemaSubWhoosh(ctx);
+      }
+    }
   };
 
   utterance.onend = () => {
     if (activeUtterance === utterance) activeUtterance = null;
+    if (isIntro) notifyIntroFinished();
     if (onFinished) onFinished();
   };
 
   utterance.onerror = () => {
     if (activeUtterance === utterance) activeUtterance = null;
+    if (isIntro && started) notifyIntroFinished();
     if (!started) {
       if (isIntro && splashClosed) return;
       pendingSpeechText = cleanText;
+      if (isIntro) notifyBlockedState(true);
       armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
     }
     if (onFinished) onFinished();
@@ -319,6 +410,7 @@ function speakFallbackSpeechSynthesis(
         } catch {
           if (!isIntro || !splashClosed) {
             pendingSpeechText = cleanText;
+            if (isIntro) notifyBlockedState(true);
             armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
           }
         }
@@ -329,6 +421,7 @@ function speakFallbackSpeechSynthesis(
   } catch {
     if (!isIntro || !splashClosed) {
       pendingSpeechText = cleanText;
+      if (isIntro) notifyBlockedState(true);
       armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
     }
     return;
@@ -338,13 +431,18 @@ function speakFallbackSpeechSynthesis(
     if (!started && (!isIntro || (!introPlayedThisLoad && !splashClosed))) {
       if (!synth.speaking) {
         pendingSpeechText = cleanText;
+        if (isIntro) notifyBlockedState(true);
         armFirstGestureFallback(isIntro, isIntro ? 'intro' : 'notification');
       } else {
-        if (isIntro) introPlayedThisLoad = true;
+        if (isIntro) {
+          introPlayedThisLoad = true;
+          introSpeakingNow = true;
+          notifyBlockedState(false);
+        }
         clearUnlockListeners();
       }
     }
-  }, 400);
+  }, 350);
 }
 
 async function speakCleanVoice(
@@ -374,6 +472,7 @@ async function speakCleanVoice(
       if (isIntro && splashClosed) return;
       pendingSpeechText = cleanText;
       pendingMode = bedMode;
+      if (isIntro) notifyBlockedState(true);
       armFirstGestureFallback(isIntro, bedMode);
       return;
     }
@@ -389,6 +488,7 @@ async function speakCleanVoice(
 
     pendingSpeechText = cleanText;
     pendingMode = bedMode;
+    if (isIntro) notifyBlockedState(true);
     armFirstGestureFallback(isIntro, bedMode);
     return;
   }
@@ -438,16 +538,29 @@ function armFirstGestureFallback(isIntro: boolean, bedMode: 'intro' | 'notificat
 export function triggerIntroVoiceOnLoad(): void {
   if (typeof window === 'undefined' || introPlayedThisLoad || splashClosed) return;
   void fetchServerVoiceWav('Dee Nex Esports.');
+  if ('speechSynthesis' in window && window.speechSynthesis.getVoices().length === 0) {
+    let kicked = false;
+    const kick = () => {
+      if (kicked || introPlayedThisLoad || splashClosed) return;
+      kicked = true;
+      window.speechSynthesis.removeEventListener('voiceschanged', kick);
+      void speakCleanVoice('Dee Nex Esports.', { isIntro: true, bedMode: 'intro' });
+    };
+    window.speechSynthesis.addEventListener('voiceschanged', kick);
+    window.setTimeout(kick, 200);
+    return;
+  }
   void speakCleanVoice('Dee Nex Esports.', { isIntro: true, bedMode: 'intro' });
 }
 
 /**
- * Plays "DeeNex Esports" if tapped while the loading screen is still active.
+ * Plays "DeeNex Esports" immediately when the user taps the loading screen.
  */
-export function playIntroVoiceFromGesture(): void {
-  if (introPlayedThisLoad || splashClosed) return;
+export function playIntroVoiceFromGesture(): boolean {
+  if (introPlayedThisLoad || splashClosed) return false;
   pendingSpeechText = null;
   clearUnlockListeners();
+  notifyBlockedState(false);
   const ctx = getSharedAudioContext();
   if (ctx && ctx.state === 'suspended') {
     void ctx.resume().catch(() => {});
@@ -457,6 +570,7 @@ export function playIntroVoiceFromGesture(): void {
     force: true,
     bedMode: 'intro',
   });
+  return true;
 }
 
 /**
@@ -465,6 +579,8 @@ export function playIntroVoiceFromGesture(): void {
 export function stopIntroSoundOnSplashComplete(): void {
   splashClosed = true;
   introPlayedThisLoad = true;
+  introSpeakingNow = false;
+  notifyBlockedState(false);
   if (pendingMode === 'intro') {
     pendingSpeechText = null;
     clearUnlockListeners();

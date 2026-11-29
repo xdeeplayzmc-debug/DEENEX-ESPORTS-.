@@ -2,8 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS } from '../firebase';
 import {
+  isIntroVoiceSpeaking,
   playIntroVoiceFromGesture,
   stopIntroSoundOnSplashComplete,
+  subscribeIntroAudioBlocked,
+  subscribeIntroVoiceFinished,
   triggerIntroVoiceOnLoad,
 } from '../utils/introVoice';
 
@@ -26,11 +29,21 @@ const AMBIENT_PARTICLES = [
 export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
   const prefersReduced = useReducedMotion();
   const [minElapsed, setMinElapsed] = useState(false);
+  const [voiceFinishedOrIdle, setVoiceFinishedOrIdle] = useState(true);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
+    const unsubBlock = subscribeIntroAudioBlocked((blocked) => {
+      setAudioBlocked(blocked);
+    });
+    const unsubFinish = subscribeIntroVoiceFinished(() => {
+      setVoiceFinishedOrIdle(true);
+    });
     triggerIntroVoiceOnLoad();
     return () => {
+      unsubBlock();
+      unsubFinish();
       stopIntroSoundOnSplashComplete();
     };
   }, []);
@@ -43,12 +56,26 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
 
   useEffect(() => {
     if (dismissed || !ready || !minElapsed) return;
+    if (isIntroVoiceSpeaking() && !voiceFinishedOrIdle) {
+      const safetyTimeout = setTimeout(() => {
+        stopIntroSoundOnSplashComplete();
+        setDismissed(true);
+      }, 2200);
+      return () => clearTimeout(safetyTimeout);
+    }
     const autoClose = setTimeout(() => {
       stopIntroSoundOnSplashComplete();
       setDismissed(true);
     }, prefersReduced ? 150 : 450);
     return () => clearTimeout(autoClose);
-  }, [ready, minElapsed, prefersReduced, dismissed]);
+  }, [ready, minElapsed, voiceFinishedOrIdle, prefersReduced, dismissed]);
+
+  const handleSplashTap = () => {
+    if (isIntroVoiceSpeaking()) return;
+    if (playIntroVoiceFromGesture()) {
+      setVoiceFinishedOrIdle(false);
+    }
+  };
 
   const show = !dismissed;
 
@@ -59,7 +86,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
           initial={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: prefersReduced ? 0.15 : 0.35 }}
-          onClick={() => playIntroVoiceFromGesture()}
+          onClick={handleSplashTap}
           className="fixed inset-0 z-[100] bg-[#0A0B0E] flex flex-col items-center justify-between px-6 py-12 sm:py-16 overflow-hidden select-none"
           role="dialog"
           aria-label="DEENEX ESPORTS Loading Screen"
@@ -179,6 +206,12 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
             <p className="text-[10px] font-medium tracking-[0.3em] text-slate-500 uppercase pl-[0.3em]">
               COMPETE &nbsp;&bull;&nbsp; CONQUER &nbsp;&bull;&nbsp; WIN
             </p>
+
+            {audioBlocked && (
+              <p className="text-[10px] font-semibold tracking-[0.22em] text-red-400/90 uppercase animate-pulse">
+                TAP SCREEN FOR SOUND
+              </p>
+            )}
           </div>
         </motion.div>
       )}
