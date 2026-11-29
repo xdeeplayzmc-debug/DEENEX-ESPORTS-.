@@ -382,14 +382,20 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Public collections
   useEffect(() => {
+    const loadingSafetyTimer = window.setTimeout(() => {
+      setDataLoading(false);
+    }, 4000);
+
     const qTournaments = query(collection(db, 'tournaments'), orderBy('startTimestamp', 'asc'));
     const unsubT = onSnapshot(
       qTournaments,
       (snap) => {
+        window.clearTimeout(loadingSafetyTimer);
         setTournaments(snap.docs.map((d) => ({ ...(d.data() as Tournament), id: d.id })));
         setDataLoading(false);
       },
       (err) => {
+        window.clearTimeout(loadingSafetyTimer);
         setDataLoading(false);
         handleFirestoreError(err, OperationType.LIST, 'tournaments');
       },
@@ -473,6 +479,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     return () => {
+      window.clearTimeout(loadingSafetyTimer);
       unsubT();
       unsubR();
       unsubA();

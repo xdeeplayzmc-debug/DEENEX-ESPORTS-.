@@ -12,8 +12,8 @@ interface NetworkInformationLike extends EventTarget {
 }
 
 const SLOW_RTT_THRESHOLD_MS = 2800;
-const PROBE_TIMEOUT_MS = 4500;
-const HEALTH_POLL_INTERVAL_MS = 12000;
+const PROBE_TIMEOUT_MS = 4000;
+const HEALTH_POLL_INTERVAL_MS = 5000;
 
 function getNavigatorConnection(): NetworkInformationLike | null {
   if (typeof navigator === 'undefined') return null;
@@ -69,7 +69,8 @@ export const OfflineIndicator: React.FC = () => {
         window.clearTimeout(timeoutId);
         const elapsedMs = performance.now() - startMs;
 
-        if (!res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
           slowStreakRef.current = 0;
           setNetworkState('offline');
           return;
@@ -78,8 +79,7 @@ export const OfflineIndicator: React.FC = () => {
         const connectionSlow = isBrowserConnectionHintSlow();
         if (elapsedMs >= SLOW_RTT_THRESHOLD_MS || (connectionSlow && elapsedMs >= 1200)) {
           slowStreakRef.current += 1;
-          // Show slow connection dialog on manual retry, or after 2 consecutive slow checks / extreme latency
-          if (isManualRetry || elapsedMs >= 3600 || slowStreakRef.current >= 2 || connectionSlow) {
+          if (isManualRetry || elapsedMs >= 3200 || slowStreakRef.current >= 2 || connectionSlow) {
             setNetworkState('slow');
           }
         } else {
@@ -98,8 +98,8 @@ export const OfflineIndicator: React.FC = () => {
     } finally {
       if (isManualRetry) {
         const elapsed = Date.now() - minSpinStart;
-        if (elapsed < 380) {
-          await new Promise((resolve) => window.setTimeout(resolve, 380 - elapsed));
+        if (elapsed < 400) {
+          await new Promise((resolve) => window.setTimeout(resolve, 400 - elapsed));
         }
         setChecking(false);
       }
@@ -135,24 +135,23 @@ export const OfflineIndicator: React.FC = () => {
 
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleOnline);
     document.addEventListener('visibilitychange', handleVisibility);
 
     const conn = getNavigatorConnection();
     conn?.addEventListener?.('change', handleConnectionChange);
 
-    // Initial check & periodic background latency check
-    const initialTimer = window.setTimeout(() => {
-      void probeNetwork(false);
-    }, 1500);
+    // Run immediate check on mount + fast background check
+    void probeNetwork(false);
     const interval = window.setInterval(() => {
       void probeNetwork(false);
     }, HEALTH_POLL_INTERVAL_MS);
 
     return () => {
-      window.clearTimeout(initialTimer);
       window.clearInterval(interval);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibility);
       conn?.removeEventListener?.('change', handleConnectionChange);
     };
@@ -169,7 +168,7 @@ export const OfflineIndicator: React.FC = () => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: prefersReduced ? 0.1 : 0.2 }}
-          className="fixed inset-0 z-[95] flex items-center justify-center p-5 bg-black/75 backdrop-blur-sm"
+          className="fixed inset-0 z-[120] flex items-center justify-center p-5 bg-black/80 backdrop-blur-sm"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="network-dialog-title"
