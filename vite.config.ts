@@ -12,7 +12,12 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.png', 'apple-touch-icon.png', 'sw-notifications.js', 'assets/deenex-intro.mp3'],
+        includeAssets: [
+          'favicon.png',
+          'apple-touch-icon.png',
+          'sw-notifications.js',
+          'assets/aistudio/luvvoice.com-20261129-h2za25_4e8ab445.mp3',
+        ],
         manifest: {
           id: '/',
           name: 'DEENEX ESPORTS',

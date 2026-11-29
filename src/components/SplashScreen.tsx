@@ -40,8 +40,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
     const unsubFinish = subscribeIntroVoiceFinished(() => {
       setVoiceFinishedOrIdle(true);
     });
-    triggerIntroVoiceOnLoad();
+    const startTimer = window.setTimeout(() => {
+      triggerIntroVoiceOnLoad();
+    }, 0);
     return () => {
+      window.clearTimeout(startTimer);
       unsubStart();
       unsubFinish();
       pauseIntroForRemount();
@@ -56,7 +59,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
 
   useEffect(() => {
     if (dismissed) return;
-    const t = setTimeout(() => setMinElapsed(true), prefersReduced ? 600 : 2700);
+    const t = setTimeout(() => setMinElapsed(true), prefersReduced ? 600 : 2850);
     return () => clearTimeout(t);
   }, [prefersReduced, dismissed]);
 
@@ -66,7 +69,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
       const safetyTimeout = setTimeout(() => {
         stopIntroSoundOnSplashComplete();
         setDismissed(true);
-      }, 2800);
+      }, 3200);
       return () => clearTimeout(safetyTimeout);
     }
     const autoClose = setTimeout(() => {

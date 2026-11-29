@@ -1,20 +1,30 @@
-const INTRO_VOICE_URL = '/assets/deenex-intro.mp3';
+const BRAND_VOICE_URL = '/assets/aistudio/luvvoice.com-20261129-h2za25_4e8ab445.mp3';
 
 let introPlayedThisLoad = false;
 let splashClosed = false;
 let unlockArmed = false;
 let activeUnlockCleanup: (() => void) | null = null;
-let pendingSpeechText: string | null = null;
 let pendingMode: 'intro' | 'notification' = 'intro';
-let lastSpeakAttemptMs = 0;
-let activeIntroAudio: HTMLAudioElement | null = null;
-let activeUtterance: SpeechSynthesisUtterance | null = null;
-let activeSourceNode: AudioBufferSourceNode | null = null;
+let lastIntroAttemptMs = 0;
+let lastNotifPlayMs = 0;
+let activeBrandAudio: HTMLAudioElement | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 let introSpeakingNow = false;
 
 const introStartCallbacks = new Set<() => void>();
 const introEndCallbacks = new Set<() => void>();
+
+// Eagerly preload the uploaded MP3 in browser so loading-screen playback starts instantaneously
+let preloadedAudio: HTMLAudioElement | null = null;
+if (typeof window !== 'undefined') {
+  try {
+    preloadedAudio = new Audio(BRAND_VOICE_URL);
+    preloadedAudio.preload = 'auto';
+    preloadedAudio.load();
+  } catch {
+    preloadedAudio = null;
+  }
+}
 
 function notifyIntroStarted(): void {
   introSpeakingNow = true;
@@ -56,91 +66,6 @@ export function isIntroVoiceSpeaking(): boolean {
   return introSpeakingNow;
 }
 
-const rawWavCache = new Map<string, Promise<ArrayBuffer | null>>();
-const resolvedWavCache = new Map<string, ArrayBuffer | null>();
-
-const DEEP_VOICE_HINTS = [
-  'christopher',
-  'davis',
-  'steffan',
-  'eric',
-  'guy',
-  'andrew',
-  'brian',
-  'tony',
-  'george',
-  'daniel',
-  'ryan',
-  'alex',
-  'david',
-  'mark',
-  'james',
-  'rishi',
-  'uk english male',
-  'english male',
-  'male',
-  'deep',
-  'bass',
-  'natural',
-  'neural',
-];
-
-const LIGHT_VOICE_PENALTIES = [
-  'female',
-  'aria',
-  'jenny',
-  'zira',
-  'samantha',
-  'victoria',
-  'karen',
-  'hazel',
-  'susan',
-  'libby',
-  'sonia',
-  'moira',
-  'fiona',
-  'tessa',
-  'google us english',
-];
-
-function selectDeepMaleVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
-  if (!voices.length) return null;
-
-  let bestVoice: SpeechSynthesisVoice | null = null;
-  let bestScore = -999;
-
-  for (const voice of voices) {
-    const name = voice.name.toLowerCase();
-    const lang = voice.lang.toLowerCase();
-    let score = 0;
-
-    if (lang.startsWith('en-gb') || lang.startsWith('en-us') || lang.startsWith('en-in')) {
-      score += 20;
-    } else if (lang.startsWith('en')) {
-      score += 12;
-    } else {
-      score -= 15;
-    }
-
-    for (const hint of DEEP_VOICE_HINTS) {
-      if (name.includes(hint)) score += 16;
-    }
-
-    for (const penalty of LIGHT_VOICE_PENALTIES) {
-      if (name.includes(penalty)) score -= 24;
-    }
-
-    if (voice.localService) score += 2;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestVoice = voice;
-    }
-  }
-
-  return bestVoice;
-}
-
 function getSharedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const AudioCtx =
@@ -163,57 +88,61 @@ function clearUnlockListeners(): void {
 }
 
 /**
- * Plays the bundled male robotic hard "DeeNex Esports" intro MP3 automatically.
- * Stops cleanly as soon as it ends or when the splash completes.
+ * Plays the uploaded "DeeNex Esports" MP3 audio clip.
+ * For loading screen (`isIntro = true`), guaranteed to play strictly 1 time and stop cleanly on end.
  */
-async function playRoboticBrandAudio(
-  isIntro: boolean,
-  onFinished?: () => void,
-): Promise<boolean> {
+async function playUploadedBrandAudio(isIntro: boolean): Promise<boolean> {
   if (typeof window === 'undefined') return false;
-  if (isIntro && splashClosed) return false;
+  if (isIntro && (splashClosed || introPlayedThisLoad)) return false;
 
   try {
-    if (activeIntroAudio) {
-      activeIntroAudio.pause();
-      activeIntroAudio.currentTime = 0;
-      activeIntroAudio = null;
+    if (activeBrandAudio) {
+      activeBrandAudio.pause();
+      activeBrandAudio.currentTime = 0;
+      activeBrandAudio = null;
     }
 
-    const audio = new Audio(INTRO_VOICE_URL);
+    const audio =
+      isIntro && preloadedAudio
+        ? preloadedAudio
+        : new Audio(BRAND_VOICE_URL);
+
+    if (isIntro && preloadedAudio) {
+      preloadedAudio = null;
+    }
+
     audio.preload = 'auto';
     audio.volume = 1.0;
-    activeIntroAudio = audio;
+    audio.currentTime = 0;
+    activeBrandAudio = audio;
 
     if (isIntro) {
       notifyIntroStarted();
     }
 
     audio.onended = () => {
-      if (activeIntroAudio === audio) {
-        activeIntroAudio = null;
+      if (activeBrandAudio === audio) {
+        activeBrandAudio = null;
       }
       if (isIntro) {
         introPlayedThisLoad = true;
         notifyIntroFinished();
       }
-      if (onFinished) onFinished();
     };
 
     audio.onerror = () => {
-      if (activeIntroAudio === audio) {
-        activeIntroAudio = null;
+      if (activeBrandAudio === audio) {
+        activeBrandAudio = null;
       }
       if (isIntro) {
         notifyIntroFinished();
       }
-      if (onFinished) onFinished();
     };
 
     await audio.play();
 
-    // If splash closed or audio was aborted while play() promise was pending, stop immediately
-    if (isIntro && (splashClosed || activeIntroAudio !== audio)) {
+    // If splash closed or audio was aborted while play() promise was resolving, stop immediately
+    if (isIntro && (splashClosed || activeBrandAudio !== audio)) {
       audio.pause();
       audio.currentTime = 0;
       return false;
@@ -223,157 +152,33 @@ async function playRoboticBrandAudio(
       introPlayedThisLoad = true;
     }
     clearUnlockListeners();
-    pendingSpeechText = null;
     return true;
   } catch {
     if (isIntro) {
       notifyIntroFinished();
     }
-    activeIntroAudio = null;
+    activeBrandAudio = null;
     return false;
   }
 }
 
-function fetchServerVoiceWav(text: string): Promise<ArrayBuffer | null> {
-  const key = text.toLowerCase();
-  const existing = rawWavCache.get(key);
-  if (existing) return existing;
-
-  const promise = (async (): Promise<ArrayBuffer | null> => {
-    try {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(`/api/voice?v=3&text=${encodeURIComponent(text)}`, {
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeout);
-      if (!res.ok) {
-        resolvedWavCache.set(key, null);
-        return null;
-      }
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('audio')) {
-        resolvedWavCache.set(key, null);
-        return null;
-      }
-      const buf = await res.arrayBuffer();
-      resolvedWavCache.set(key, buf);
-      return buf;
-    } catch {
-      resolvedWavCache.set(key, null);
-      return null;
-    }
-  })();
-
-  rawWavCache.set(key, promise);
-  return promise;
-}
-
-async function playServerWavBuffer(wavBytes: ArrayBuffer): Promise<boolean> {
-  const ctx = getSharedAudioContext();
-  if (!ctx) return false;
-  if (ctx.state === 'suspended') {
-    try {
-      await ctx.resume();
-    } catch {
-      return false;
-    }
-  }
-  if (ctx.state !== 'running') return false;
-
-  try {
-    const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
-    const source = ctx.createBufferSource();
-    source.buffer = decoded;
-    source.playbackRate.value = 0.92;
-    activeSourceNode = source;
-    source.connect(ctx.destination);
-    source.onended = () => {
-      if (activeSourceNode === source) activeSourceNode = null;
-    };
-    source.start();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function normalizeSpokenBrand(raw: string): string {
-  return raw
-    .replace(/deenex/gi, 'Dee Nex')
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function speakNotificationSpeechSynthesis(text: string): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-  const synth = window.speechSynthesis;
-  const cleanText = normalizeSpokenBrand(text);
-  const utterance = new SpeechSynthesisUtterance(cleanText);
-  activeUtterance = utterance;
-
-  const voices = synth.getVoices();
-  const deepVoice = selectDeepMaleVoice(voices);
-  if (deepVoice) {
-    utterance.voice = deepVoice;
-    utterance.lang = deepVoice.lang;
-  } else {
-    utterance.lang = 'en-US';
-  }
-  utterance.pitch = 0.38;
-  utterance.rate = 0.86;
-  utterance.volume = 1;
-
-  utterance.onend = () => {
-    if (activeUtterance === utterance) activeUtterance = null;
-  };
-  utterance.onerror = () => {
-    if (activeUtterance === utterance) activeUtterance = null;
-  };
-
-  try {
-    if (synth.speaking || synth.pending) {
-      synth.cancel();
-      window.setTimeout(() => {
-        try {
-          synth.speak(utterance);
-        } catch {
-          // Ignore
-        }
-      }, 45);
-    } else {
-      synth.speak(utterance);
-    }
-  } catch {
-    // Ignore
-  }
-}
-
-function armFirstGestureFallback(mode: 'intro' | 'notification', text?: string): void {
+function armFirstGestureFallback(mode: 'intro' | 'notification'): void {
   if (typeof window === 'undefined' || unlockArmed) return;
   if (mode === 'intro' && (splashClosed || introPlayedThisLoad)) return;
   unlockArmed = true;
   pendingMode = mode;
-  if (text) pendingSpeechText = text;
 
   const handleFirstInteraction = () => {
     const activeMode = pendingMode;
-    const queued = pendingSpeechText;
     clearUnlockListeners();
-    pendingSpeechText = null;
 
     if (activeMode === 'intro') {
       if (splashClosed || introPlayedThisLoad) return;
-      void playRoboticBrandAudio(true);
+      void playUploadedBrandAudio(true);
       return;
     }
 
-    if (queued) {
-      void playRoboticBrandAudio(false, () => {
-        void announceNotificationBody(queued);
-      });
-    }
+    void playUploadedBrandAudio(false);
   };
 
   const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown'];
@@ -388,31 +193,18 @@ function armFirstGestureFallback(mode: 'intro' | 'notification', text?: string):
   };
 }
 
-async function announceNotificationBody(notificationSpeech: string): Promise<void> {
-  const key = notificationSpeech.toLowerCase();
-  const cached = resolvedWavCache.has(key)
-    ? resolvedWavCache.get(key) ?? null
-    : await fetchServerVoiceWav(notificationSpeech);
-
-  if (cached) {
-    const ok = await playServerWavBuffer(cached);
-    if (ok) return;
-  }
-  speakNotificationSpeechSynthesis(notificationSpeech);
-}
-
 /**
- * Automatically plays the male robotic hard "DeeNex Esports" sound on the loading screen.
- * Stops completely when finished or when splash closes.
+ * Automatically plays the uploaded voice once as the loading screen starts.
+ * Strictly plays only 1 time per app load and stops when it ends.
  */
 export function triggerIntroVoiceOnLoad(): void {
   if (typeof window === 'undefined' || introPlayedThisLoad || splashClosed) return;
   const now = Date.now();
-  if (now - lastSpeakAttemptMs < 350) return;
-  lastSpeakAttemptMs = now;
+  if (now - lastIntroAttemptMs < 350) return;
+  lastIntroAttemptMs = now;
 
   void (async () => {
-    const played = await playRoboticBrandAudio(true);
+    const played = await playUploadedBrandAudio(true);
     if (!played && !splashClosed && !introPlayedThisLoad) {
       armFirstGestureFallback('intro');
     }
@@ -420,62 +212,58 @@ export function triggerIntroVoiceOnLoad(): void {
 }
 
 /**
- * Plays the robotic "DeeNex Esports" intro sound if tapped while splash is still visible.
+ * Allows playing once during splash ONLY if automatic playback was blocked by browser autoplay policy.
  */
 export function playIntroVoiceFromGesture(): boolean {
   if (introPlayedThisLoad || splashClosed || introSpeakingNow) return false;
   clearUnlockListeners();
-  pendingSpeechText = null;
-  void playRoboticBrandAudio(true);
+  void playUploadedBrandAudio(true);
   return true;
 }
 
 /**
- * Temporarily aborts in-flight intro playback during React StrictMode unmount without permanently
- * marking the splash session closed.
+ * Cleans up pending timer/playback during React StrictMode dev remount without locking splashClosed.
  */
 export function pauseIntroForRemount(): void {
   introSpeakingNow = false;
-  lastSpeakAttemptMs = 0;
+  lastIntroAttemptMs = 0;
   if (pendingMode === 'intro') {
-    pendingSpeechText = null;
     clearUnlockListeners();
   }
-  if (activeIntroAudio) {
+  if (activeBrandAudio && !introPlayedThisLoad) {
     try {
-      activeIntroAudio.pause();
-      activeIntroAudio.currentTime = 0;
+      activeBrandAudio.pause();
+      activeBrandAudio.currentTime = 0;
     } catch {
       // Ignore
     }
-    activeIntroAudio = null;
+    activeBrandAudio = null;
   }
 }
 
 /**
- * Stops all loading-screen intro audio and clears pending intro listeners once splash finishes.
+ * Stops all loading-screen intro audio and locks out any replay once splash finishes.
  */
 export function stopIntroSoundOnSplashComplete(): void {
   splashClosed = true;
   introPlayedThisLoad = true;
   introSpeakingNow = false;
   if (pendingMode === 'intro') {
-    pendingSpeechText = null;
     clearUnlockListeners();
   }
-  if (activeIntroAudio) {
+  if (activeBrandAudio) {
     try {
-      activeIntroAudio.pause();
-      activeIntroAudio.currentTime = 0;
+      activeBrandAudio.pause();
+      activeBrandAudio.currentTime = 0;
     } catch {
       // Ignore
     }
-    activeIntroAudio = null;
+    activeBrandAudio = null;
   }
 }
 
 /**
- * Plays a random upbeat gaming celebration / congratulations fanfare when a player joins a tournament.
+ * Plays a random upbeat celebration chime when a player joins a tournament.
  */
 export function playJoinCelebrationSound(): void {
   const ctx = getSharedAudioContext();
@@ -548,20 +336,18 @@ export function playJoinCelebrationSound(): void {
 }
 
 /**
- * Plays the loading screen robotic "DeeNex Esports" sound first, then announces the notification.
+ * Plays the uploaded "DeeNex Esports" voice sound on every app notification.
  */
-export function playNotificationVoice(title: string, message: string): void {
+export function playNotificationVoice(_title?: string, _message?: string): void {
   if (typeof window === 'undefined') return;
-  const safeTitle = normalizeSpokenBrand(title).slice(0, 70);
-  const safeMsg = normalizeSpokenBrand(message).slice(0, 160);
-  const notificationSpeech = safeMsg ? `${safeTitle}. ${safeMsg}.` : `${safeTitle}.`;
+  const now = Date.now();
+  if (now - lastNotifPlayMs < 800) return;
+  lastNotifPlayMs = now;
 
   void (async () => {
-    const playedBrand = await playRoboticBrandAudio(false, () => {
-      void announceNotificationBody(notificationSpeech);
-    });
-    if (!playedBrand) {
-      armFirstGestureFallback('notification', notificationSpeech);
+    const played = await playUploadedBrandAudio(false);
+    if (!played) {
+      armFirstGestureFallback('notification');
     }
   })();
 }

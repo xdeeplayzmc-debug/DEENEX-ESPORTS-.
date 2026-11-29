@@ -54,9 +54,9 @@ async function startServer() {
   });
 
   app.get('/api/voice', async (req, res) => {
-    const rawText = typeof req.query.text === 'string' ? req.query.text : 'Dee Nex Esports.';
-    const text = rawText.trim().slice(0, 260) || 'Dee Nex Esports.';
-    const cacheKey = `v3:${text.toLowerCase()}`;
+    const rawText = typeof req.query.text === 'string' ? req.query.text : 'Dee Nex eSpots.';
+    const text = rawText.trim().slice(0, 260) || 'Dee Nex eSpots.';
+    const cacheKey = `v4:${text.toLowerCase()}`;
 
     const cached = voiceCache.get(cacheKey);
     if (cached) {
