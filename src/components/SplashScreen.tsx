@@ -59,7 +59,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
 
   useEffect(() => {
     if (dismissed) return;
-    const t = setTimeout(() => setMinElapsed(true), prefersReduced ? 600 : 2850);
+    const t = setTimeout(() => setMinElapsed(true), prefersReduced ? 600 : 3100);
     return () => clearTimeout(t);
   }, [prefersReduced, dismissed]);
 
@@ -69,7 +69,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ ready }) => {
       const safetyTimeout = setTimeout(() => {
         stopIntroSoundOnSplashComplete();
         setDismissed(true);
-      }, 3200);
+      }, 3500);
       return () => clearTimeout(safetyTimeout);
     }
     const autoClose = setTimeout(() => {

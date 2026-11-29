@@ -1,4 +1,4 @@
-const BRAND_VOICE_URL = '/assets/aistudio/luvvoice.com-20261129-h2za25_4e8ab445.mp3';
+const BRAND_VOICE_URL = '/assets/aistudio/video_261129_224353_a745db33.mp3';
 
 let introPlayedThisLoad = false;
 let splashClosed = false;

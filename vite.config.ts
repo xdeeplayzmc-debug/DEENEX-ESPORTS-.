@@ -16,7 +16,7 @@ export default defineConfig(() => {
           'favicon.png',
           'apple-touch-icon.png',
           'sw-notifications.js',
-          'assets/aistudio/luvvoice.com-20261129-h2za25_4e8ab445.mp3',
+          'assets/aistudio/video_261129_224353_a745db33.mp3',
         ],
         manifest: {
           id: '/',
