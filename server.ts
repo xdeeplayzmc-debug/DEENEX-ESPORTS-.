@@ -56,7 +56,7 @@ async function startServer() {
   app.get('/api/voice', async (req, res) => {
     const rawText = typeof req.query.text === 'string' ? req.query.text : 'Dee Nex Esports.';
     const text = rawText.trim().slice(0, 260) || 'Dee Nex Esports.';
-    const cacheKey = `v2:${text.toLowerCase()}`;
+    const cacheKey = `v3:${text.toLowerCase()}`;
 
     const cached = voiceCache.get(cacheKey);
     if (cached) {
@@ -83,7 +83,7 @@ async function startServer() {
                 text,
                 speechMetadata: {
                   style:
-                    'Extremely deep, dark, menacing, ultra-dominating robotic cyber-warlord trailer voice. Maximum bass chest rumble, hard gravelly punch, cold ruthless authority, slow heavy cadence.',
+                    'Clean, deep, natural studio baritone esports announcer voice. Steady confident pace, warm low tone, clear articulation, no distortion.',
                 },
               },
             ],
@@ -93,7 +93,7 @@ async function startServer() {
           responseModalities: ['AUDIO'],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Fenrir' },
+              prebuiltVoiceConfig: { voiceName: 'Charon' },
             },
           },
         },

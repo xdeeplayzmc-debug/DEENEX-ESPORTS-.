@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
   Calendar,
   CheckCircle2,
+  Clock,
   Pencil,
   ShieldCheck,
   Trophy,
@@ -51,6 +52,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const [modeFilter, setModeFilter] = useState<'ALL' | TournamentMode>('ALL');
   const [statusFilter, setStatusFilter] = useState<'All' | TournamentStatus>('All');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const regByTournament = useMemo(() => {
     const map = new Map<string, string>();
@@ -164,6 +173,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </p>
           </div>
         </div>
+
+        {/* Dynamic Countdown Timer for Upcoming Tournaments */}
+        {t.status === 'Upcoming' && (() => {
+          const targetMs = t.roomRevealAt && t.roomRevealAt > 0 ? t.roomRevealAt : t.startTimestamp;
+          const diff = Math.max(0, targetMs - nowMs);
+          const pad = (n: number) => String(n).padStart(2, '0');
+          const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+          const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+          const mins = Math.floor((diff / (1000 * 60)) % 60);
+          const secs = Math.floor((diff / 1000) % 60);
+          const formatted =
+            days > 0
+              ? `${days}d ${pad(hours)}h : ${pad(mins)}m : ${pad(secs)}s`
+              : `${pad(hours)}h : ${pad(mins)}m : ${pad(secs)}s`;
+          const isLobbyOpen = Boolean(t.roomVisible && !t.roomRevealAt) || diff === 0;
+
+          return (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#070910] border border-violet-500/30">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                <Clock className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                {isLobbyOpen ? 'Lobby status' : 'Lobby opens in'}
+              </span>
+              {isLobbyOpen ? (
+                <span className="font-mono text-[11px] font-bold text-emerald-400">
+                  Open Now
+                </span>
+              ) : (
+                <span className="font-mono text-[11px] font-bold text-violet-300 tabular-nums">
+                  {formatted}
+                </span>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Mini Slot Bar + Action */}
         <div className="space-y-2.5">
