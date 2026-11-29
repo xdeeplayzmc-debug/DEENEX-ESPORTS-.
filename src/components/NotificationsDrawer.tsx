@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, BellRing, CheckCircle2, Clock, Megaphone, X, AlertCircle } from 'lucide-react';
+import { Bell, BellRing, CheckCircle2, Clock, Megaphone, X } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { Announcement } from '../types';
 
@@ -168,23 +168,23 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
               announcements.map((item) => (
                 <div
                   key={item.id}
-                  className="bg-[#111524] border border-slate-800/90 rounded-2xl p-4 space-y-2"
+                  className="bg-[#111524] border border-slate-800/90 rounded-2xl p-4 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-400 truncate">{item.tournamentTitle}</span>
-                    {item.priority === 'Urgent' ? (
-                      <span className="inline-flex items-center gap-1 text-amber-400 font-semibold shrink-0">
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        Urgent
-                      </span>
-                    ) : (
-                      <span className="text-blue-400 font-medium shrink-0">Update</span>
-                    )}
+                  <div className="flex items-start gap-3">
+                    <img
+                      src="/assets/aistudio/file_000000008d5081f4b483e6962881d2d0_88fd1279.png"
+                      alt="DeeNex Esports"
+                      className="w-10 h-10 rounded-xl object-cover shrink-0 border border-blue-500/35"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <h4 className="text-sm font-bold text-white">DeeNex Esports</h4>
+                      <p className="text-sm text-slate-300 leading-relaxed mt-0.5">
+                        {item.message}
+                      </p>
+                    </div>
                   </div>
-                  <h4 className="text-sm font-semibold text-white">{item.title}</h4>
-                  <p className="text-sm text-slate-300 leading-relaxed">{item.message}</p>
                   {item.tournamentId !== 'global' && (
-                    <div className="pt-1">
+                    <div className="pt-0.5">
                       <button
                         type="button"
                         onClick={() => {

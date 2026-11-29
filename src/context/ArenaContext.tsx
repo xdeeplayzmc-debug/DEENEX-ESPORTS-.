@@ -246,25 +246,26 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const dispatchBrowserNotification = useCallback(
-    async (title: string, body: string, tournamentId?: string) => {
+    async (_title: string, body: string, tournamentId?: string) => {
       if (typeof window === 'undefined' || !('Notification' in window)) return;
       if (Notification.permission !== 'granted') return;
+      const notificationLogo = '/assets/aistudio/file_000000008d5081f4b483e6962881d2d0_88fd1279.png';
       const options: NotificationOptions = {
         body,
-        icon: ASSETS.defaultAvatar,
-        badge: ASSETS.defaultAvatar,
-        tag: tournamentId ? `deenex-match-${tournamentId}` : 'deenex-test-alert',
+        icon: notificationLogo,
+        badge: notificationLogo,
+        tag: tournamentId ? `deenex-match-${tournamentId}` : 'deenex-alert',
         data: { url: '/', tournamentId: tournamentId || null },
       };
       try {
         if (swRegRef.current) {
-          await swRegRef.current.showNotification(title, options);
+          await swRegRef.current.showNotification('DeeNex Esports', options);
         } else {
-          new Notification(title, options);
+          new Notification('DeeNex Esports', options);
         }
       } catch {
         try {
-          new Notification(title, options);
+          new Notification('DeeNex Esports', options);
         } catch {
           // Fallback handled by in-app alert banner
         }
@@ -459,10 +460,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (dismissed.has(ann.id)) continue;
 
           setActiveBroadcastAlert(ann);
-          playNotificationVoice(ann.title, ann.message);
-          showToast(`${ann.title}: ${ann.message}`, ann.priority === 'Urgent' ? 'error' : 'info');
+          playNotificationVoice('DeeNex Esports', ann.message);
+          showToast(ann.message, ann.priority === 'Urgent' ? 'error' : 'info');
           void dispatchBrowserNotification(
-            ann.title,
+            'DeeNex Esports',
             ann.message,
             ann.tournamentId === 'global' ? undefined : ann.tournamentId,
           );
@@ -754,13 +755,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
 
             const minsLeft = Math.max(1, Math.ceil(timeUntilStart / 60000));
-            const title = `Match Starting in ${minsLeft} Min — ${tournament.title}`;
-            const body = `${tournament.mode} on ${tournament.mapName} starts at ${tournament.matchTime}. Open Match Lobby for room details.`;
+            const body = `${tournament.title} (${tournament.mode} on ${tournament.mapName}) starts in ${minsLeft} min at ${tournament.matchTime}. Open Match Lobby for room details.`;
             if (pushActive) {
-              await dispatchBrowserNotification(title, body, tournament.id);
+              await dispatchBrowserNotification('DeeNex Esports', body, tournament.id);
             }
-            playNotificationVoice(title, body);
-            showToast(title, 'info');
+            playNotificationVoice('DeeNex Esports', body);
+            showToast(body, 'info');
           } catch (err) {
             triggeredRemindersRef.current.delete(`sent:${tournament.id}`);
             console.error('Failed dispatching 5-minute match reminder:', err);
@@ -851,10 +851,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const ok = pushPermission === 'granted' ? true : await enablePushReminders();
     if (!ok) return;
     await dispatchBrowserNotification(
-      'DEENEX ESPORTS — 5-Minute Match Alert Test',
+      'DeeNex Esports',
       'Push reminders are active! You will be alerted 5 minutes before registered matches start.',
     );
-    playNotificationVoice('5-Minute Match Alert Test', 'Push reminders are active.');
+    playNotificationVoice('DeeNex Esports', 'Push reminders are active.');
     showToast('Test push notification sent.', 'success');
   }, [pushPermission, enablePushReminders, dispatchBrowserNotification, showToast]);
 

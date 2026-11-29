@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   Bell,
-  BellRing,
   ClipboardCheck,
   Home,
-  Megaphone,
   Shield,
   Swords,
   Trophy,
@@ -255,29 +253,13 @@ export default function App() {
             }`}
           >
             <div className="flex items-start sm:items-center gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                  activeBroadcastAlert.priority === 'Urgent'
-                    ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
-                    : 'bg-blue-500/20 border-blue-400/40 text-blue-300'
-                }`}
-              >
-                <Megaphone className="w-5 h-5" />
-              </div>
+              <img
+                src="/assets/aistudio/file_000000008d5081f4b483e6962881d2d0_88fd1279.png"
+                alt="DeeNex Esports"
+                className="w-11 h-11 rounded-xl object-cover shrink-0 border border-blue-500/40"
+              />
               <div className="min-w-0">
-                <p
-                  className={`text-xs font-semibold ${
-                    activeBroadcastAlert.priority === 'Urgent' ? 'text-amber-300' : 'text-blue-300'
-                  }`}
-                >
-                  {activeBroadcastAlert.priority === 'Urgent'
-                    ? 'Urgent Admin Notification'
-                    : 'DEENEX Esports Notification'}{' '}
-                  · {activeBroadcastAlert.tournamentTitle}
-                </p>
-                <p className="text-sm font-bold text-white mt-0.5">
-                  {activeBroadcastAlert.title}
-                </p>
+                <p className="text-sm font-bold text-white">DeeNex Esports</p>
                 <p className="text-xs text-slate-200 mt-0.5 leading-relaxed">
                   {activeBroadcastAlert.message}
                 </p>
@@ -321,14 +303,14 @@ export default function App() {
         {activeMatchAlert && (
           <div className="mb-6 bg-gradient-to-r from-blue-950/90 via-[#11152A] to-violet-950/90 border border-blue-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 esports-glow-blue">
             <div className="flex items-start sm:items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-400/40 text-blue-300 flex items-center justify-center shrink-0">
-                <BellRing className="w-5 h-5" />
-              </div>
+              <img
+                src="/assets/aistudio/file_000000008d5081f4b483e6962881d2d0_88fd1279.png"
+                alt="DeeNex Esports"
+                className="w-11 h-11 rounded-xl object-cover shrink-0 border border-blue-500/40"
+              />
               <div>
-                <p className="text-xs font-semibold text-blue-300">
-                  5-Minute Pre-Match Reminder
-                </p>
-                <p className="text-sm font-semibold text-white">
+                <p className="text-sm font-bold text-white">DeeNex Esports</p>
+                <p className="text-xs text-slate-200 mt-0.5 leading-relaxed">
                   {activeMatchAlert.tournamentTitle} starts soon — check your room details now.
                 </p>
               </div>
