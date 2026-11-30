@@ -233,7 +233,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/40 text-blue-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <CheckCircle2 className="w-3.5 h-3.5 text-blue-400" />
-              {regStatus === 'Approved' ? 'Enter Lobby' : `Joined (${regStatus})`}
+              {regStatus === 'Rejected' ? 'Joined (Rejected)' : 'Joined'}
             </button>
           ) : availableSlots === 0 ? (
             <button

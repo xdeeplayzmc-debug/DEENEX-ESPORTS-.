@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -104,6 +104,63 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmedReg, setConfirmedReg] = useState<Registration | null>(null);
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [pendingPayload, setPendingPayload] = useState<{
+    tournament: Tournament;
+    ffUid: string;
+    ign: string;
+    teamName: string;
+    teammateUids: string[];
+  } | null>(null);
+  const userEditedRef = useRef(false);
+  const autoPromptedKeyRef = useRef<string | null>(null);
+  const ignInputRef = useRef<HTMLInputElement | null>(null);
+
+  const savedEntryDetails = useMemo(() => {
+    let stored: {
+      ign?: string;
+      ffUid?: string;
+      teamName?: string;
+      teammateUids?: string[];
+    } | null = null;
+    if (user) {
+      try {
+        const raw = localStorage.getItem(`deenex_saved_ff_entry_${user.uid}`);
+        if (raw) stored = JSON.parse(raw);
+      } catch {
+        stored = null;
+      }
+    }
+    const latestReg = myRegistrations.find((r) => r.ign && UID_REGEX.test(r.ffUid || '')) || myRegistrations[0];
+    const latestTeamReg = myRegistrations.find((r) => r.mode !== 'SOLO' && r.teamName);
+
+    const savedIgn =
+      (stored?.ign && stored.ign.trim()) ||
+      (userProfile?.ign && userProfile.ign.trim()) ||
+      (latestReg?.ign && latestReg.ign.trim()) ||
+      '';
+    const savedUid =
+      (stored?.ffUid && UID_REGEX.test(stored.ffUid) ? stored.ffUid : '') ||
+      (userProfile?.ffUid && UID_REGEX.test(userProfile.ffUid) ? userProfile.ffUid : '') ||
+      (latestReg?.ffUid && UID_REGEX.test(latestReg.ffUid) ? latestReg.ffUid : '') ||
+      '';
+    const savedTeamName =
+      (stored?.teamName && stored.teamName.trim()) ||
+      (latestTeamReg?.teamName && latestTeamReg.teamName.trim()) ||
+      '';
+    const savedMates =
+      Array.isArray(stored?.teammateUids) && stored.teammateUids.length > 0
+        ? stored.teammateUids
+        : latestTeamReg?.teammateUids || [];
+
+    return {
+      ign: savedIgn,
+      ffUid: savedUid,
+      teamName: savedTeamName,
+      teammateUids: savedMates,
+      hasSavedIdentity: Boolean(savedIgn.length >= 2 && UID_REGEX.test(savedUid)),
+    };
+  }, [user, userProfile, myRegistrations]);
 
   useEffect(() => {
     if (preselectedTournamentId && openTournaments.some((t) => t.id === preselectedTournamentId)) {
@@ -114,11 +171,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   }, [preselectedTournamentId, openTournaments, selectedTournamentId]);
 
   useEffect(() => {
-    if (userProfile) {
-      setIgn((prev) => prev || userProfile.ign || '');
-      setFfUid((prev) => prev || userProfile.ffUid || '');
+    if (userEditedRef.current) return;
+    if (savedEntryDetails.ign) {
+      setIgn((prev) => prev || savedEntryDetails.ign);
     }
-  }, [userProfile]);
+    if (savedEntryDetails.ffUid) {
+      setFfUid((prev) => prev || savedEntryDetails.ffUid);
+    }
+    if (savedEntryDetails.teamName) {
+      setTeamName((prev) => prev || savedEntryDetails.teamName);
+    }
+    if (savedEntryDetails.teammateUids.length > 0) {
+      setTeammate1((prev) => prev || savedEntryDetails.teammateUids[0] || '');
+      setTeammate2((prev) => prev || savedEntryDetails.teammateUids[1] || '');
+      setTeammate3((prev) => prev || savedEntryDetails.teammateUids[2] || '');
+    }
+  }, [savedEntryDetails]);
 
   const selectedTournament: Tournament | undefined = useMemo(
     () => openTournaments.find((t) => t.id === selectedTournamentId),
@@ -151,21 +219,61 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     }
   }, [hasSufficientBalance, formError]);
 
-  const handleJoinTournament = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-
-    if (!user) {
-      await signInWithGoogle();
+  // If the user joined a tournament before and clicked a tournament to join, auto-open Confirm Tournament Entry
+  useEffect(() => {
+    if (
+      !user ||
+      !preselectedTournamentId ||
+      !selectedTournament ||
+      selectedTournament.id !== preselectedTournamentId ||
+      alreadyRegistered ||
+      confirmedReg ||
+      userProfile?.isBanned ||
+      !hasSufficientBalance ||
+      !savedEntryDetails.hasSavedIdentity
+    ) {
       return;
     }
+
+    const promptKey = `${user.uid}_${selectedTournament.id}`;
+    if (autoPromptedKeyRef.current === promptKey) return;
+
+    const isTeamReady =
+      selectedTournament.mode === 'SOLO' ||
+      (savedEntryDetails.teamName.length >= 2 &&
+        savedEntryDetails.teammateUids.length > 0 &&
+        UID_REGEX.test(savedEntryDetails.teammateUids[0] || ''));
+
+    if (!isTeamReady) return;
+
+    autoPromptedKeyRef.current = promptKey;
+    setPendingPayload({
+      tournament: selectedTournament,
+      ffUid: savedEntryDetails.ffUid,
+      ign: savedEntryDetails.ign,
+      teamName: selectedTournament.mode === 'SOLO' ? '' : savedEntryDetails.teamName,
+      teammateUids: selectedTournament.mode === 'SOLO' ? [] : savedEntryDetails.teammateUids,
+    });
+    setShowConfirmModal(true);
+  }, [
+    user,
+    preselectedTournamentId,
+    selectedTournament,
+    alreadyRegistered,
+    confirmedReg,
+    userProfile?.isBanned,
+    hasSufficientBalance,
+    savedEntryDetails,
+  ]);
+
+  const validateAndBuildPayload = () => {
     if (!selectedTournament) {
       setFormError('Please select an active tournament.');
-      return;
+      return null;
     }
     if (alreadyRegistered) {
       setFormError('Duplicate registration blocked: you are already registered for this tournament.');
-      return;
+      return null;
     }
 
     const walletCheck = verifyWalletSufficiency();
@@ -173,22 +281,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       const msg = walletCheck.reason || 'Insufficient wallet balance.';
       setFormError(msg);
       showToast(msg, 'error');
-      return;
+      return null;
     }
     if (ign.trim().length < 2) {
       setFormError('Enter your Free Fire ID Name (at least 2 characters).');
-      return;
+      return null;
     }
     if (!UID_REGEX.test(ffUid.trim())) {
       setFormError('Free Fire UID must be 8 to 12 numeric digits.');
-      return;
+      return null;
     }
 
     let teammateUids: string[] = [];
     if (selectedTournament.mode !== 'SOLO') {
       if (teamName.trim().length < 2) {
         setFormError(`Team Name is required for ${selectedTournament.mode} tournaments.`);
-        return;
+        return null;
       }
       const rawMates =
         selectedTournament.mode === 'DUO'
@@ -201,39 +309,68 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             ? 'Enter your Duo partner Free Fire UID.'
             : 'Enter at least 1 Squad teammate Free Fire UID.',
         );
-        return;
+        return null;
       }
 
       for (const mate of rawMates) {
         if (!UID_REGEX.test(mate)) {
           setFormError(`Invalid teammate UID "${mate}". Must be 8 to 12 digits.`);
-          return;
+          return null;
         }
         if (mate === ffUid.trim()) {
           setFormError('Teammate UID cannot be identical to your own Free Fire UID.');
-          return;
+          return null;
         }
       }
       if (new Set(rawMates).size !== rawMates.length) {
         setFormError('Teammate UIDs must all be unique.');
-        return;
+        return null;
       }
       teammateUids = rawMates;
     }
 
+    return {
+      tournament: selectedTournament,
+      ffUid: ffUid.trim(),
+      ign: ign.trim(),
+      teamName: selectedTournament.mode === 'SOLO' ? '' : teamName.trim(),
+      teammateUids,
+    };
+  };
+
+  const handleJoinTournament = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (!user) {
+      await signInWithGoogle();
+      return;
+    }
+
+    const payload = validateAndBuildPayload();
+    if (!payload) return;
+
+    setPendingPayload(payload);
+    setShowConfirmModal(true);
+  };
+
+  const handleConfirmEntry = async () => {
+    const payload = pendingPayload || validateAndBuildPayload();
+    if (!payload) {
+      setShowConfirmModal(false);
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const created = await registerForTournament({
-        tournament: selectedTournament,
-        ffUid: ffUid.trim(),
-        ign: ign.trim(),
-        teamName: selectedTournament.mode === 'SOLO' ? '' : teamName.trim(),
-        teammateUids,
-      });
+      const created = await registerForTournament(payload);
+      setShowConfirmModal(false);
+      setPendingPayload(null);
       setConfirmedReg(created);
       showToast(`Registered! Ticket ID: ${created.registrationCode}`, 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Registration failed.';
+      setShowConfirmModal(false);
       setFormError(msg);
       showToast(msg, 'error');
     } finally {
@@ -290,18 +427,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             </button>
           )}
         </div>
-<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6031530174090864"
-     crossorigin="anonymous"></script>
-<!-- DeeNex Display Ad -->
-<ins class="adsbygoogle"
-     style="display:block"
-     data-ad-client="ca-pub-6031530174090864"
-     data-ad-slot="9148511405"
-     data-ad-format="auto"
-     data-full-width-responsive="true"></ins>
-<script>
-     (adsbygoogle = window.adsbygoogle || []).push({});
-</script>
+        <AdSenseSlot
+          key="ad-register-header"
+          className="w-full overflow-hidden rounded-xl"
+        />
         {!user ? (
           <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-6 sm:p-8 text-center space-y-4">
             <UserPlus className="w-10 h-10 text-blue-400 mx-auto" />
@@ -509,16 +638,26 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 </div>
               )}
 
+              {savedEntryDetails.hasSavedIdentity && !alreadyRegistered && (
+                <div className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                  <span>Saved Free Fire details autofilled from your previous entry.</span>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label htmlFor="reg-ign" className="block text-xs font-semibold text-slate-300">
                   ID Name (In-Game Name)
                 </label>
                 <input
+                  ref={ignInputRef}
                   id="reg-ign"
                   type="text"
                   required
                   value={ign}
-                  onChange={(e) => setIgn(e.target.value)}
+                  onChange={(e) => {
+                    userEditedRef.current = true;
+                    setIgn(e.target.value);
+                  }}
                   placeholder="e.g. DNX_Vortex"
                   maxLength={40}
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
@@ -535,7 +674,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   inputMode="numeric"
                   required
                   value={ffUid}
-                  onChange={(e) => setFfUid(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                  onChange={(e) => {
+                    userEditedRef.current = true;
+                    setFfUid(e.target.value.replace(/\D/g, '').slice(0, 12));
+                  }}
                   placeholder="e.g. 2148905512"
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#070910] border border-slate-800 text-sm font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500"
                 />
@@ -627,13 +769,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               }
               className="w-full min-h-[48px] px-6 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold esports-glow-blue transition-all cursor-pointer"
             >
-              {submitting
-                ? 'Checking Coins & Joining...'
-                : insufficientBalance && selectedTournament
-                  ? `Need ${shortfall.toLocaleString()} More Coins to Join`
-                  : isPaidTournament
-                    ? `Join Tournament (${entryFee.toLocaleString()} Coins)`
-                    : 'Join Free Tournament'}
+              {alreadyRegistered
+                ? 'Joined'
+                : submitting
+                  ? 'Checking Coins & Joining...'
+                  : insufficientBalance && selectedTournament
+                    ? `Need ${shortfall.toLocaleString()} More Coins to Join`
+                    : isPaidTournament
+                      ? `Join Tournament (${entryFee.toLocaleString()} Coins)`
+                      : 'Join Free Tournament'}
             </button>
 
             <AdSenseSlot
@@ -699,6 +843,80 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Confirm Tournament Entry Modal (Autofilled Verification) */}
+      {showConfirmModal && pendingPayload && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-entry-title"
+          className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#0D101B] border border-slate-700/90 shadow-2xl p-6 sm:p-7 space-y-5">
+            <div className="space-y-2">
+              <h2
+                id="confirm-entry-title"
+                className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white leading-tight"
+              >
+                Confirm Tournament Entry
+              </h2>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Please verify your Free Fire details before entering:
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#070910] border border-slate-800 p-4 space-y-1.5">
+              <p className="text-base font-bold text-white break-words">
+                {pendingPayload.ign}
+              </p>
+              <p className="text-sm font-mono text-slate-300 tabular-nums">
+                UID: {pendingPayload.ffUid}
+              </p>
+              {pendingPayload.teamName && (
+                <p className="text-xs text-slate-400 pt-1">
+                  Team: <span className="text-slate-200 font-medium">{pendingPayload.teamName}</span>
+                </p>
+              )}
+              {pendingPayload.teammateUids.length > 0 && (
+                <p className="text-xs font-mono text-slate-400 tabular-nums">
+                  Mates: {pendingPayload.teammateUids.join(', ')}
+                </p>
+              )}
+              <p className="text-[11px] text-blue-300 pt-1.5 border-t border-slate-800/80">
+                {pendingPayload.tournament.title} ·{' '}
+                {pendingPayload.tournament.entryFee > 0
+                  ? `${pendingPayload.tournament.entryFee.toLocaleString()} Coins`
+                  : 'Free Entry'}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setShowConfirmModal(false);
+                  userEditedRef.current = true;
+                  requestAnimationFrame(() => {
+                    ignInputRef.current?.focus();
+                  });
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold tracking-wide text-amber-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors cursor-pointer"
+              >
+                EDIT
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleConfirmEntry()}
+                className="min-h-[44px] px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-sm font-bold tracking-wide shadow-lg transition-colors cursor-pointer"
+              >
+                {submitting ? 'CONFIRMING...' : 'CONFIRM'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

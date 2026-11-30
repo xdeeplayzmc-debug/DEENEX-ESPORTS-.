@@ -6,24 +6,33 @@ import {
   Ban,
   BellRing,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
   Clock,
   Coins,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
+  LayoutDashboard,
   Megaphone,
   Pencil,
   Play,
   Plus,
+  Search,
   Shield,
   Square,
+  Swords,
   Trash2,
   Trophy,
   Users,
   Wallet,
   XCircle,
 } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS, BANNER_PRESETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
 import {
@@ -124,10 +133,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     authBusy,
   } = useArena();
 
+  const prefersReduced = useReducedMotion();
   const [section, setSection] = useState<AdminSection>('overview');
   const tournamentFormRef = useRef<HTMLFormElement | null>(null);
 
-  // Tournament form state
+  // Tournament form & roster state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [tTitle, setTTitle] = useState('');
   const [tMode, setTMode] = useState<TournamentMode>('SQUAD');
@@ -156,6 +166,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   );
   const [tSaving, setTSaving] = useState(false);
   const [clearingRunning, setClearingRunning] = useState(false);
+  const [tourneySearch, setTourneySearch] = useState('');
+  const [tourneyStatusFilter, setTourneyStatusFilter] = useState<'ALL' | TournamentStatus>('ALL');
+  const [expandedRosterIds, setExpandedRosterIds] = useState<Record<string, boolean>>({});
+  const [confirmDeleteTourneyId, setConfirmDeleteTourneyId] = useState<string | null>(null);
+  const [copiedUidKey, setCopiedUidKey] = useState<string | null>(null);
+  const [busyRegIds, setBusyRegIds] = useState<Record<string, boolean>>({});
+  const [bulkApproving, setBulkApproving] = useState(false);
 
   // Room credentials & visibility state
   const [roomTourneyId, setRoomTourneyId] = useState('');
@@ -167,6 +184,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   // Registrations filter
   const [regTourneyFilter, setRegTourneyFilter] = useState('ALL');
   const [regStatusFilter, setRegStatusFilter] = useState('ALL');
+  const [regSearch, setRegSearch] = useState('');
 
   // Announcements state
   const [annTitle, setAnnTitle] = useState('');
@@ -290,13 +308,51 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     });
   }, [initialEditTournamentId, isAdmin, tournaments, onClearInitialEdit]);
 
+  const registrationsByTournament = useMemo(() => {
+    const map: Record<string, typeof allRegistrations> = {};
+    for (const r of allRegistrations) {
+      if (r.status === 'Rejected') continue;
+      if (!map[r.tournamentId]) {
+        map[r.tournamentId] = [];
+      }
+      map[r.tournamentId].push(r);
+    }
+    return map;
+  }, [allRegistrations]);
+
+  const filteredTournamentsList = useMemo(() => {
+    const q = tourneySearch.trim().toLowerCase();
+    return tournaments.filter((t) => {
+      if (tourneyStatusFilter !== 'ALL' && t.status !== tourneyStatusFilter) return false;
+      if (!q) return true;
+      if (t.title.toLowerCase().includes(q) || t.mapName.toLowerCase().includes(q)) return true;
+      const regs = registrationsByTournament[t.id] || [];
+      return regs.some(
+        (r) =>
+          (r.ign || '').toLowerCase().includes(q) ||
+          (r.playerName || '').toLowerCase().includes(q) ||
+          (r.ffUid || '').includes(q) ||
+          (r.teamName || '').toLowerCase().includes(q),
+      );
+    });
+  }, [tournaments, tourneySearch, tourneyStatusFilter, registrationsByTournament]);
+
   const filteredRegistrations = useMemo(() => {
+    const q = regSearch.trim().toLowerCase();
     return allRegistrations.filter((r) => {
       if (regTourneyFilter !== 'ALL' && r.tournamentId !== regTourneyFilter) return false;
       if (regStatusFilter !== 'ALL' && r.status !== regStatusFilter) return false;
-      return true;
+      if (!q) return true;
+      return (
+        (r.ign || '').toLowerCase().includes(q) ||
+        (r.playerName || '').toLowerCase().includes(q) ||
+        (r.ffUid || '').includes(q) ||
+        (r.registrationCode || '').toLowerCase().includes(q) ||
+        (r.teamName || '').toLowerCase().includes(q) ||
+        (r.tournamentTitle || '').toLowerCase().includes(q)
+      );
     });
-  }, [allRegistrations, regTourneyFilter, regStatusFilter]);
+  }, [allRegistrations, regTourneyFilter, regStatusFilter, regSearch]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -671,15 +727,88 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
-  const NAV_ITEMS: Array<{ key: AdminSection; label: string }> = [
-    { key: 'overview', label: 'Overview' },
-    { key: 'wallets', label: 'Wallet Management' },
-    { key: 'tournaments', label: 'Tournaments' },
-    { key: 'rooms', label: 'Room ID & Pass' },
-    { key: 'registrations', label: `Registrations (${pendingCount})` },
-    { key: 'announcements', label: 'Notifications' },
-    { key: 'results', label: 'Results & Rewards' },
-    { key: 'users', label: 'Users' },
+  const handleCopyText = async (text: string, key: string, label = 'Copied') => {
+    if (!text) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedUidKey(key);
+      showToast(`${label} copied to clipboard.`, 'success');
+      setTimeout(() => {
+        setCopiedUidKey((prev) => (prev === key ? null : prev));
+      }, 1600);
+    } else {
+      showToast('Clipboard access blocked.', 'error');
+    }
+  };
+
+  const handleQuickRegAction = async (docId: string, status: 'Approved' | 'Rejected') => {
+    setBusyRegIds((prev) => ({ ...prev, [docId]: true }));
+    try {
+      await updateRegistrationStatus(docId, status);
+    } finally {
+      setBusyRegIds((prev) => {
+        const next = { ...prev };
+        delete next[docId];
+        return next;
+      });
+    }
+  };
+
+  const handleBulkApprovePending = async (regs: typeof allRegistrations) => {
+    const pendingList = regs.filter((r) => r.status === 'Pending');
+    if (pendingList.length === 0) return;
+    setBulkApproving(true);
+    try {
+      for (const r of pendingList) {
+        const docId = r.id || `${r.tournamentId}_${r.userId}`;
+        await updateRegistrationStatus(docId, 'Approved');
+      }
+      showToast(`Approved ${pendingList.length} pending player(s).`, 'success');
+    } finally {
+      setBulkApproving(false);
+    }
+  };
+
+  const toggleRosterExpand = (tid: string) => {
+    setExpandedRosterIds((prev) => ({ ...prev, [tid]: !prev[tid] }));
+  };
+
+  const NAV_ITEMS: Array<{
+    key: AdminSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { key: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { key: 'tournaments', label: `Tournaments (${tournaments.length})`, icon: Swords },
+    { key: 'registrations', label: `Registrations (${pendingCount})`, icon: ClipboardCheck },
+    { key: 'rooms', label: 'Room ID & Pass', icon: KeyRound },
+    { key: 'wallets', label: 'Wallet Management', icon: Wallet },
+    { key: 'announcements', label: 'Notifications', icon: BellRing },
+    { key: 'results', label: 'Results & Rewards', icon: Trophy },
+    { key: 'users', label: `Users (${allUsers.length})`, icon: Users },
   ];
 
   return (
@@ -691,14 +820,14 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <Shield className="w-4 h-4" />
             <span>DEENEX ESPORTS Admin Control</span>
           </div>
-          <h1 className="font-display text-3xl font-extrabold tracking-wide text-white">
+          <h1 className="font-display text-3xl font-extrabold tracking-wide text-white text-balance">
             Tournament Operations Dashboard
           </h1>
         </div>
         <button
           type="button"
           onClick={onBackToApp}
-          className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-2 self-start sm:self-auto cursor-pointer whitespace-nowrap"
+          className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold inline-flex items-center gap-2 self-start sm:self-auto cursor-pointer whitespace-nowrap transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           Exit Admin View
@@ -706,99 +835,243 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       </div>
 
       {/* Admin Section Tabs */}
-      <div className="flex items-center gap-1.5 p-1 bg-[#0D101B] border border-slate-800/90 rounded-xl overflow-x-auto">
-        {NAV_ITEMS.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            onClick={() => setSection(item.key)}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              section === item.key
-                ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+      <div className="flex items-center gap-1.5 p-1.5 bg-[#0D101B] border border-slate-800/90 rounded-xl overflow-x-auto">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = section === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setSection(item.key)}
+              className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                isActive
+                  ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* SECTION: OVERVIEW */}
-      {section === 'overview' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">Total Tournaments</p>
-              <p className="font-mono text-3xl font-bold text-white tabular-nums mt-1">
-                {tournaments.length}
-              </p>
-            </div>
-            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">Total Registrations</p>
-              <p className="font-mono text-3xl font-bold text-blue-300 tabular-nums mt-1">
-                {allRegistrations.length}
-              </p>
-            </div>
-            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">Pending Approvals</p>
-              <p className="font-mono text-3xl font-bold text-amber-300 tabular-nums mt-1">
-                {pendingCount}
-              </p>
-            </div>
-            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">Total Reward Pools</p>
-              <p className="font-mono text-2xl font-bold text-amber-300 tabular-nums mt-1">
-                {totalPrizeSum.toLocaleString()} Coins
-              </p>
-            </div>
-          </div>
-
-          <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="font-display text-xl font-bold text-white">Create Your Own Tournaments</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Host free or coin-entry Free Fire Solo, Duo, or Squad matches with Virtual Coin rewards and per-kill bonuses.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {tournaments.some((t) => t.status === 'Live' || t.status === 'Upcoming') && (
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={section}
+          initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={prefersReduced ? undefined : { opacity: 0, y: -4 }}
+          transition={{ duration: prefersReduced ? 0 : 0.16, ease: [0.16, 1, 0.3, 1] }}
+        >
+          {/* SECTION: OVERVIEW */}
+          {section === 'overview' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <button
                   type="button"
-                  disabled={clearingRunning}
-                  onClick={async () => {
-                    setClearingRunning(true);
-                    try {
-                      await deleteAllRunningTournaments();
-                    } finally {
-                      setClearingRunning(false);
-                    }
-                  }}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  onClick={() => setSection('tournaments')}
+                  className="bg-[#0D101B] hover:border-blue-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {clearingRunning ? 'Clearing...' : 'Clear Running Matches'}
+                  <p className="text-xs text-slate-400">Total Tournaments</p>
+                  <p className="font-mono text-3xl font-bold text-white tabular-nums mt-1">
+                    {tournaments.length}
+                  </p>
+                  <p className="text-[11px] text-blue-300 mt-1">Manage &amp; view joined players</p>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSection('announcements')}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <BellRing className="w-4 h-4 text-blue-400" />
-                Send Notification
-              </button>
-              <button
-                type="button"
-                onClick={() => setSection('tournaments')}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Add Tournament
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegStatusFilter('ALL');
+                    setSection('registrations');
+                  }}
+                  className="bg-[#0D101B] hover:border-blue-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
+                >
+                  <p className="text-xs text-slate-400">Total Registrations</p>
+                  <p className="font-mono text-3xl font-bold text-blue-300 tabular-nums mt-1">
+                    {allRegistrations.length}
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1">Across all matches</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegStatusFilter('Pending');
+                    setSection('registrations');
+                  }}
+                  className="bg-[#0D101B] hover:border-amber-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
+                >
+                  <p className="text-xs text-slate-400">Pending Approvals</p>
+                  <p className="font-mono text-3xl font-bold text-amber-300 tabular-nums mt-1">
+                    {pendingCount}
+                  </p>
+                  <p className="text-[11px] text-amber-300/90 mt-1">
+                    {pendingCount > 0 ? 'Click to review queue' : 'All caught up'}
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('results')}
+                  className="bg-[#0D101B] hover:border-amber-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
+                >
+                  <p className="text-xs text-slate-400">Total Reward Pools</p>
+                  <p className="font-mono text-2xl font-bold text-amber-300 tabular-nums mt-1">
+                    {totalPrizeSum.toLocaleString()} Coins
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1">Podium &amp; per-kill prizes</p>
+                </button>
+              </div>
+
+              <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-white">
+                    Create Your Own Tournaments
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Host free or coin-entry Free Fire Solo, Duo, or Squad matches with Virtual Coin rewards and per-kill bonuses.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {tournaments.some((t) => t.status === 'Live' || t.status === 'Upcoming') && (
+                    <button
+                      type="button"
+                      disabled={clearingRunning}
+                      onClick={async () => {
+                        setClearingRunning(true);
+                        try {
+                          await deleteAllRunningTournaments();
+                        } finally {
+                          setClearingRunning(false);
+                        }
+                      }}
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {clearingRunning ? 'Clearing...' : 'Clear Running Matches'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSection('announcements')}
+                    className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <BellRing className="w-4 h-4 text-blue-400" />
+                    Send Notification
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSection('tournaments')}
+                    className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:brightness-110 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Add Tournament
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Tournament Joined Summary Table */}
+              <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-xl font-bold text-white">
+                      Tournament Join Summary
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      See how many players joined each tournament and jump straight to their Game Name &amp; UID roster.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('tournaments')}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 cursor-pointer whitespace-nowrap"
+                  >
+                    Open Tournaments
+                  </button>
+                </div>
+                {tournaments.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400">
+                    No tournaments created yet.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800/80 text-slate-400 bg-[#090C15]">
+                          <th className="py-2.5 px-4 font-semibold">Tournament</th>
+                          <th className="py-2.5 px-3 font-semibold">Mode / Status</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">Joined</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">Pending</th>
+                          <th className="py-2.5 px-4 font-semibold text-right">Roster</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {tournaments.map((t) => {
+                          const joinedRegs = registrationsByTournament[t.id] || [];
+                          const pendingInMatch = joinedRegs.filter(
+                            (r) => r.status === 'Pending',
+                          ).length;
+                          const joinedTotal = Math.max(t.registeredCount, joinedRegs.length);
+                          return (
+                            <tr
+                              key={t.id}
+                              className="hover:bg-[#111525]/70 transition-colors"
+                            >
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-white">{t.title}</p>
+                                <p className="text-[11px] text-slate-400">
+                                  {t.matchDate} · {t.matchTime}
+                                </p>
+                              </td>
+                              <td className="py-3 px-3 text-slate-300 whitespace-nowrap">
+                                <span className="text-blue-300 font-semibold">{t.mode}</span>
+                                <span className="mx-1.5 text-slate-600">·</span>
+                                <span
+                                  className={
+                                    t.status === 'Live'
+                                      ? 'text-emerald-400 font-semibold'
+                                      : t.status === 'Upcoming'
+                                        ? 'text-violet-300 font-semibold'
+                                        : 'text-slate-400'
+                                  }
+                                >
+                                  {t.status}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-white font-semibold whitespace-nowrap">
+                                {joinedTotal}/{t.totalSlots}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                <span
+                                  className={
+                                    pendingInMatch > 0 ? 'text-amber-300 font-semibold' : 'text-slate-500'
+                                  }
+                                >
+                                  {pendingInMatch}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setExpandedRosterIds((prev) => ({ ...prev, [t.id]: true }));
+                                    setSection('tournaments');
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/35 text-blue-200 text-xs font-semibold cursor-pointer"
+                                >
+                                  View Players ({joinedRegs.length})
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          )}
 
       {/* SECTION: VIRTUAL COIN WALLET MANAGEMENT */}
       {section === 'wallets' && (
@@ -1159,13 +1432,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         </div>
       )}
 
-      {/* SECTION: TOURNAMENTS CRUD */}
+      {/* SECTION: TOURNAMENTS CRUD + JOINED PLAYERS ROSTER */}
       {section === 'tournaments' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             ref={tournamentFormRef}
             onSubmit={(e) => void handleSaveTournament(e)}
-            className={`lg:col-span-5 bg-[#0D101B] rounded-2xl p-5 space-y-4 border scroll-mt-20 ${
+            className={`lg:col-span-5 lg:sticky lg:top-20 bg-[#0D101B] rounded-2xl p-5 space-y-4 border scroll-mt-20 ${
               editingId
                 ? 'border-blue-500/60 esports-glow-blue'
                 : 'border-slate-800/90'
@@ -1426,128 +1699,431 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </form>
 
           <div className="lg:col-span-7 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0D101B] border border-slate-800/90 rounded-2xl px-4 py-3">
-              <div>
-                <p className="text-sm font-semibold text-white">
-                  Your Tournaments ({tournaments.length})
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  Add new tournaments on the left or manage running matches here.
-                </p>
+            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-white">
+                    Your Tournaments ({filteredTournamentsList.length}/{tournaments.length})
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Click <strong className="text-slate-200">Joined Players</strong> on any tournament to view Game Names &amp; UIDs.
+                  </p>
+                </div>
+                {tournaments.some((t) => t.status === 'Live' || t.status === 'Upcoming') && (
+                  <button
+                    type="button"
+                    disabled={clearingRunning}
+                    onClick={async () => {
+                      setClearingRunning(true);
+                      try {
+                        await deleteAllRunningTournaments();
+                      } finally {
+                        setClearingRunning(false);
+                      }
+                    }}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {clearingRunning ? 'Clearing...' : 'Clear Running'}
+                  </button>
+                )}
               </div>
-              {tournaments.some((t) => t.status === 'Live' || t.status === 'Upcoming') && (
-                <button
-                  type="button"
-                  disabled={clearingRunning}
-                  onClick={async () => {
-                    setClearingRunning(true);
-                    try {
-                      await deleteAllRunningTournaments();
-                    } finally {
-                      setClearingRunning(false);
-                    }
-                  }}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {clearingRunning ? 'Clearing...' : 'Clear Running Tournaments'}
-                </button>
-              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={tourneySearch}
+                    onChange={(e) => setTourneySearch(e.target.value)}
+                    placeholder="Search tournament, player Game Name, or UID..."
+                    className="w-full min-h-[38px] pl-8 pr-3 py-1.5 rounded-xl bg-[#070910] border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-[#070910] border border-slate-800 rounded-xl overflow-x-auto shrink-0">
+                  {(['ALL', 'Live', 'Upcoming', 'Completed'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setTourneyStatusFilter(st)}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        tourneyStatusFilter === st
+                          ? 'bg-slate-800 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {st === 'ALL' ? 'All' : st}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
-            {tournaments.length === 0 && (
+            {filteredTournamentsList.length === 0 && (
               <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-8 text-center space-y-1.5">
                 <Trophy className="w-8 h-8 text-slate-600 mx-auto" />
-                <p className="text-sm font-semibold text-white">No running tournaments right now</p>
+                <p className="text-sm font-semibold text-white">
+                  {tournaments.length === 0 ? 'No running tournaments right now' : 'No matching tournaments'}
+                </p>
                 <p className="text-xs text-slate-400">
-                  Use the Create Tournament form on the left to publish your own match.
+                  {tournaments.length === 0
+                    ? 'Use the Create Tournament form on the left to publish your own match.'
+                    : 'Try clearing your search or status filter above.'}
                 </p>
               </div>
             )}
 
-            {tournaments.map((t) => {
+            {filteredTournamentsList.map((t) => {
               const isBeingEdited = editingId === t.id;
-              return (
-              <div
-                key={t.id}
-                className={`bg-[#0D101B] border rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                  isBeingEdited ? 'border-blue-500/60 bg-blue-950/15' : 'border-slate-800/90'
-                }`}
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    <span className="text-blue-300 font-semibold">{t.mode}</span>
-                    <span>·</span>
-                    <span>{t.status}</span>
-                    <span>·</span>
-                    <span className="font-mono tabular-nums">
-                      {t.registeredCount}/{t.totalSlots} slots
-                    </span>
-                    {isBeingEdited && (
-                      <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-200 text-[10px] font-semibold">
-                        Editing Now
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="text-base font-semibold text-white">{t.title}</h3>
-                  <p className="text-xs text-slate-400">
-                    {t.matchDate} · {t.matchTime} · Reward {t.prizePool.toLocaleString()} Coins
-                    {(t.perKill ?? 0) > 0 ? ` · Per Kill ${t.perKill} Coins` : ''}
-                  </p>
-                </div>
+              const joinedRegs = registrationsByTournament[t.id] || [];
+              const approvedCount = joinedRegs.filter((r) => r.status === 'Approved').length;
+              const pendingInMatch = joinedRegs.filter((r) => r.status === 'Pending').length;
+              const joinedCount = joinedRegs.length;
+              const fillPct = Math.min(
+                100,
+                Math.round((Math.max(joinedCount, t.registeredCount) / Math.max(1, t.totalSlots)) * 100),
+              );
+              const isRosterOpen = Boolean(expandedRosterIds[t.id]);
+              const isConfirmingDelete = confirmDeleteTourneyId === t.id;
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {t.status === 'Upcoming' && (
-                    <button
-                      type="button"
-                      onClick={() => void setTournamentStatus(t.id, 'Live')}
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      Start
-                    </button>
-                  )}
-                  {t.status !== 'Completed' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleSelectResultTournament(t.id);
-                        setSection('results');
-                      }}
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trophy className="w-3.5 h-3.5" />
-                      Complete &amp; Award Coins
-                    </button>
-                  )}
-                  {t.status === 'Live' && (
-                    <button
-                      type="button"
-                      onClick={() => void setTournamentStatus(t.id, 'Completed')}
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-violet-600/20 border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Square className="w-3.5 h-3.5" />
-                      End
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleLoadEditTournament(t)}
-                    className="min-h-[38px] px-3 py-1.5 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/35 text-blue-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void deleteTournament(t.id)}
-                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 text-xs cursor-pointer"
-                    aria-label={`Delete ${t.title}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+              return (
+                <div
+                  key={t.id}
+                  className={`bg-[#0D101B] border rounded-2xl overflow-hidden transition-colors ${
+                    isBeingEdited ? 'border-blue-500/60 bg-blue-950/15' : 'border-slate-800/90'
+                  }`}
+                >
+                  <div className="p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                          <span className="text-blue-300 font-semibold">{t.mode}</span>
+                          <span>·</span>
+                          <span
+                            className={
+                              t.status === 'Live'
+                                ? 'text-emerald-400 font-semibold'
+                                : t.status === 'Upcoming'
+                                  ? 'text-violet-300 font-semibold'
+                                  : 'text-slate-400'
+                            }
+                          >
+                            {t.status}
+                          </span>
+                          <span>·</span>
+                          <span className="font-mono tabular-nums text-white font-semibold">
+                            {joinedCount} Joined
+                          </span>
+                          <span className="text-slate-500">/</span>
+                          <span className="font-mono tabular-nums">
+                            {t.totalSlots} slots
+                          </span>
+                          {pendingInMatch > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="text-amber-300 font-semibold tabular-nums">
+                                {pendingInMatch} pending
+                              </span>
+                            </>
+                          )}
+                          {isBeingEdited && (
+                            <>
+                              <span>·</span>
+                              <span className="text-blue-300 font-semibold">Editing Now</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className="text-base font-semibold text-white truncate">{t.title}</h3>
+                        <p className="text-xs text-slate-400">
+                          {t.matchDate} · {t.matchTime} · {t.mapName} · Reward{' '}
+                          <span className="font-mono text-amber-300">
+                            {t.prizePool.toLocaleString()} Coins
+                          </span>
+                          {(t.perKill ?? 0) > 0 ? ` · Per Kill ${t.perKill} Coins` : ''}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleRosterExpand(t.id)}
+                        className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                          isRosterOpen
+                            ? 'bg-blue-600 border-blue-500 text-white'
+                            : 'bg-[#070910] hover:bg-slate-800 border-slate-700 text-blue-200'
+                        }`}
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Joined Players ({joinedCount})</span>
+                        {isRosterOpen ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Slot Progress Bar */}
+                    <div className="h-1 w-full bg-slate-800/90 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-blue-500 to-violet-500 rounded-full transition-all duration-300"
+                        style={{ width: `${fillPct}%` }}
+                      />
+                    </div>
+
+                    {/* Tournament Action Buttons */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {t.status === 'Upcoming' && (
+                        <button
+                          type="button"
+                          onClick={() => void setTournamentStatus(t.id, 'Live')}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          Start
+                        </button>
+                      )}
+                      {t.status !== 'Completed' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSelectResultTournament(t.id);
+                            setSection('results');
+                          }}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Trophy className="w-3.5 h-3.5" />
+                          Complete &amp; Award Coins
+                        </button>
+                      )}
+                      {t.status === 'Live' && (
+                        <button
+                          type="button"
+                          onClick={() => void setTournamentStatus(t.id, 'Completed')}
+                          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Square className="w-3.5 h-3.5" />
+                          End
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleLoadRoomCred(t.id);
+                          setSection('rooms');
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-blue-400" />
+                        Room
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLoadEditTournament(t)}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/35 text-blue-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Edit
+                      </button>
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteTourneyId(null);
+                              void deleteTournament(t.id);
+                            }}
+                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTourneyId(null)}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteTourneyId(t.id)}
+                          className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 text-xs cursor-pointer ml-auto"
+                          aria-label={`Delete ${t.title}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Expandable Joined Players Roster (Game Name + UID) */}
+                  <AnimatePresence initial={false}>
+                    {isRosterOpen && (
+                      <motion.div
+                        initial={prefersReduced ? false : { opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={prefersReduced ? undefined : { opacity: 0 }}
+                        transition={{ duration: prefersReduced ? 0 : 0.15 }}
+                        className="border-t border-slate-800/90 bg-[#070910] p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs text-slate-300">
+                            <span className="font-semibold text-white">
+                              Joined Players ({joinedCount})
+                            </span>
+                            <span className="mx-1.5 text-slate-600">·</span>
+                            <span className="text-emerald-400 tabular-nums">
+                              {approvedCount} Approved
+                            </span>
+                            <span className="mx-1.5 text-slate-600">·</span>
+                            <span className="text-amber-300 tabular-nums">
+                              {pendingInMatch} Pending
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {joinedRegs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyText(
+                                    joinedRegs
+                                      .map((r, i) => `${i + 1}. ${r.ign || r.playerName} - ${r.ffUid}`)
+                                      .join('\n'),
+                                    `all_${t.id}`,
+                                    'Player list & UIDs',
+                                  )
+                                }
+                                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedUidKey === `all_${t.id}` ? (
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                Copy All Names &amp; UIDs
+                              </button>
+                            )}
+                            {pendingInMatch > 0 && (
+                              <button
+                                type="button"
+                                disabled={bulkApproving}
+                                onClick={() => void handleBulkApprovePending(joinedRegs)}
+                                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                {bulkApproving ? 'Approving...' : `Approve All (${pendingInMatch})`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {joinedRegs.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-3 text-center">
+                            No players have joined this tournament yet.
+                          </p>
+                        ) : (
+                          <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-[#0A0D16]">
+                            <table className="w-full text-left text-xs">
+                              <thead>
+                                <tr className="border-b border-slate-800/80 text-slate-400">
+                                  <th className="py-2 px-3 font-semibold w-10">#</th>
+                                  <th className="py-2 px-3 font-semibold">Game Name (ID Name)</th>
+                                  <th className="py-2 px-3 font-semibold">Free Fire UID</th>
+                                  <th className="py-2 px-3 font-semibold">Status</th>
+                                  <th className="py-2 px-3 font-semibold text-right">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/60">
+                                {joinedRegs.map((reg, idx) => {
+                                  const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
+                                  const isBusy = Boolean(busyRegIds[docId]);
+                                  const gameName = reg.ign || reg.playerName || 'Player';
+                                  const copyKey = `uid_${docId}`;
+                                  return (
+                                    <tr key={docId} className="hover:bg-slate-900/50 transition-colors">
+                                      <td className="py-2.5 px-3 font-mono text-slate-500 tabular-nums">
+                                        {String(idx + 1).padStart(2, '0')}
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <p className="font-semibold text-white">{gameName}</p>
+                                        {reg.teamName && (
+                                          <p className="text-[11px] text-slate-400">
+                                            Team: {reg.teamName}
+                                          </p>
+                                        )}
+                                      </td>
+                                      <td className="py-2.5 px-3">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="font-mono text-blue-300 tabular-nums font-semibold">
+                                            {reg.ffUid}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleCopyText(reg.ffUid, copyKey, `${gameName} UID`)
+                                            }
+                                            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                                            aria-label={`Copy UID for ${gameName}`}
+                                          >
+                                            {copiedUidKey === copyKey ? (
+                                              <Check className="w-3 h-3 text-emerald-400" />
+                                            ) : (
+                                              <Copy className="w-3 h-3" />
+                                            )}
+                                          </button>
+                                        </div>
+                                        {reg.teammateUids && reg.teammateUids.length > 0 && (
+                                          <p className="text-[10px] font-mono text-slate-400 tabular-nums mt-0.5">
+                                            Mates: {reg.teammateUids.join(', ')}
+                                          </p>
+                                        )}
+                                      </td>
+                                      <td className="py-2.5 px-3 whitespace-nowrap">
+                                        <span
+                                          className={`font-semibold ${
+                                            reg.status === 'Approved'
+                                              ? 'text-emerald-400'
+                                              : 'text-amber-400'
+                                          }`}
+                                        >
+                                          {reg.status}
+                                        </span>
+                                      </td>
+                                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                        <div className="inline-flex items-center gap-1.5">
+                                          {reg.status !== 'Approved' && (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => void handleQuickRegAction(docId, 'Approved')}
+                                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                            >
+                                              Approve
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => void handleQuickRegAction(docId, 'Rejected')}
+                                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                          >
+                                            Remove
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
-              </div>
               );
             })}
           </div>
@@ -1755,29 +2331,56 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* SECTION: REGISTRATIONS APPROVAL */}
       {section === 'registrations' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-3">
-            <select
-              value={regTourneyFilter}
-              onChange={(e) => setRegTourneyFilter(e.target.value)}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
-            >
-              <option value="ALL">All Tournaments</option>
-              {tournaments.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.title}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1">
+              <div className="relative min-w-[210px] flex-1 max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={regSearch}
+                  onChange={(e) => setRegSearch(e.target.value)}
+                  placeholder="Search Game Name, UID, or ticket..."
+                  className="w-full min-h-[42px] pl-8 pr-3 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                />
+              </div>
 
-            <select
-              value={regStatusFilter}
-              onChange={(e) => setRegStatusFilter(e.target.value)}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
-            >
-              <option value="ALL">All Active Requests</option>
-              <option value="Pending">Pending</option>
-              <option value="Approved">Approved</option>
-            </select>
+              <select
+                value={regTourneyFilter}
+                onChange={(e) => setRegTourneyFilter(e.target.value)}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
+              >
+                <option value="ALL">All Tournaments</option>
+                {tournaments.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={regStatusFilter}
+                onChange={(e) => setRegStatusFilter(e.target.value)}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
+              >
+                <option value="ALL">All Active Requests</option>
+                <option value="Pending">Pending</option>
+                <option value="Approved">Approved</option>
+              </select>
+            </div>
+
+            {filteredRegistrations.some((r) => r.status === 'Pending') && (
+              <button
+                type="button"
+                disabled={bulkApproving}
+                onClick={() => void handleBulkApprovePending(filteredRegistrations)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {bulkApproving
+                  ? 'Approving...'
+                  : `Approve All Pending (${filteredRegistrations.filter((r) => r.status === 'Pending').length})`}
+              </button>
+            )}
           </div>
 
           {filteredRegistrations.length === 0 ? (
@@ -1788,6 +2391,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             <div className="space-y-3">
               {filteredRegistrations.map((reg) => {
                 const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
+                const isBusy = Boolean(busyRegIds[docId]);
+                const regCopyKey = `reg_uid_${docId}`;
                 return (
                   <div
                     key={docId}
@@ -1801,12 +2406,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         <span>·</span>
                         <span>{reg.mode}</span>
                       </div>
-                      <p className="text-sm font-semibold text-white">
-                        {reg.playerName && reg.playerName !== reg.ign
-                          ? `${reg.ign} (${reg.playerName})`
-                          : reg.ign}{' '}
-                        — <span className="font-mono text-slate-300">UID {reg.ffUid}</span>
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-white">
+                          {reg.playerName && reg.playerName !== reg.ign
+                            ? `${reg.ign} (${reg.playerName})`
+                            : reg.ign}{' '}
+                          — <span className="font-mono text-slate-300 tabular-nums">UID {reg.ffUid}</span>
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(reg.ffUid, regCopyKey, `${reg.ign} UID`)
+                          }
+                          className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                          aria-label={`Copy UID for ${reg.ign}`}
+                        >
+                          {copiedUidKey === regCopyKey ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                       <div className="flex flex-wrap gap-3 text-xs text-slate-400">
                         {reg.teamName && <span>Team: {reg.teamName}</span>}
                         {reg.teammateUids.length > 0 && (
@@ -1814,7 +2435,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             Teammates: {reg.teammateUids.join(', ')}
                           </span>
                         )}
-                        {reg.mobileNumber && <span>Phone: {reg.mobileNumber}</span>}
                       </div>
                     </div>
 
@@ -1830,19 +2450,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       >
                         {reg.status}
                       </span>
+                      {reg.status !== 'Approved' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleQuickRegAction(docId, 'Approved')}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Approve
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void updateRegistrationStatus(docId, 'Approved')}
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void updateRegistrationStatus(docId, 'Rejected')}
+                        disabled={isBusy}
+                        onClick={() => void handleQuickRegAction(docId, 'Rejected')}
                         title="Reject request, refund any entry coins, and automatically delete"
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" />
                         Reject &amp; Delete
@@ -2668,6 +3292,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
       )}
+        </motion.div>
+      </AnimatePresence>
     </div>
   );
 };

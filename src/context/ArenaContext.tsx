@@ -1429,6 +1429,29 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return { ...regData, id: regDocId };
         });
 
+        try {
+          await updateDoc(userRef, {
+            ign: clampStr(ign, 40),
+            ffUid: ffUid.trim(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal if profile sync fails
+        }
+        try {
+          localStorage.setItem(
+            `deenex_saved_ff_entry_${user.uid}`,
+            JSON.stringify({
+              ign: clampStr(ign, 40),
+              ffUid: ffUid.trim(),
+              teamName: tournament.mode === 'SOLO' ? '' : clampStr(teamName, 50),
+              teammateUids: cleanTeammates,
+            }),
+          );
+        } catch {
+          // Ignore storage errors
+        }
+
         playJoinCelebrationSound();
         return createdReg;
       } catch (err) {
