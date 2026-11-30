@@ -258,45 +258,36 @@ export const FloatingRoomWindow: React.FC<FloatingRoomWindowProps> = ({
           </div>
         )}
 
-        {isAdminHidden ? (
+        {isAdminHidden || isWaitingForRelease || !hasRoomData ? (
           <div className="p-3 rounded-xl bg-[#070910] border border-slate-800 text-xs text-slate-400 space-y-2">
-            <p className="leading-relaxed">
-              Your slot is approved. Admin has stored the Room ID &amp; Password securely and will reveal it before the match.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                onEnterLobby(activeTid);
-                onOpenChange(false);
-              }}
-              className="min-h-[38px] w-full px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Swords className="w-3.5 h-3.5 text-blue-400" />
-              Open Match Lobby
-            </button>
-          </div>
-        ) : isWaitingForRelease ? (
-          <div className="p-3 rounded-xl bg-[#070910] border border-blue-500/30 text-xs text-slate-300 space-y-2">
-            <p className="leading-relaxed">
-              Scheduled to unlock 5 minutes before match start ({Math.max(1, Math.ceil((revealAtMs - nowMs) / 60000))}m left).
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                onEnterLobby(activeTid);
-                onOpenChange(false);
-              }}
-              className="min-h-[38px] w-full px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Swords className="w-3.5 h-3.5 text-blue-400" />
-              Open Match Lobby
-            </button>
-          </div>
-        ) : !hasRoomData ? (
-          <div className="p-3 rounded-xl bg-[#070910] border border-slate-800 text-xs text-slate-400 space-y-2">
-            <p className="leading-relaxed">
-              Your slot is approved. Waiting for the admin to publish Room ID &amp; Password—this window updates live automatically.
-            </p>
+            {(() => {
+              const targetMs =
+                isWaitingForRelease && revealAtMs > nowMs
+                  ? revealAtMs
+                  : (activeTourney?.startTimestamp ?? 0);
+              const diff = Math.max(0, targetMs - nowMs);
+              const d = Math.floor(diff / (1000 * 60 * 60 * 24));
+              const h = Math.floor((diff / (1000 * 60 * 60)) % 24);
+              const m = Math.floor((diff / (1000 * 60)) % 60);
+              const s = Math.floor((diff / 1000) % 60);
+              return (
+                <>
+                  <p className="leading-relaxed">
+                    {diff > 0 ? (
+                      <>
+                        Room ID &amp; Password not yet released by Admin. Time left to open the tournament:{' '}
+                        <span className="font-mono font-bold text-blue-300 tabular-nums">
+                          {d > 0 ? `${String(d).padStart(2, '0')}d : ` : ''}
+                          {String(h).padStart(2, '0')}h : {String(m).padStart(2, '0')}m : {String(s).padStart(2, '0')}s
+                        </span>
+                      </>
+                    ) : (
+                      'Your slot is approved. Waiting for the admin to publish Room ID & Password—this window updates live automatically.'
+                    )}
+                  </p>
+                </>
+              );
+            })()}
             <button
               type="button"
               onClick={() => {

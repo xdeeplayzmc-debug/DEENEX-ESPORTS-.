@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { Registration, Tournament } from '../types';
+import { AdSenseSlot } from './AdSenseSlot';
 
 interface RegisterViewProps {
   preselectedTournamentId: string | null;
@@ -373,6 +374,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 Register Another Match
               </button>
             </div>
+
+            <AdSenseSlot
+              key={`ad-confirmed-${confirmedReg.id || confirmedReg.registrationCode}`}
+              className="w-full overflow-hidden rounded-xl"
+            />
           </div>
         ) : (
           <form
@@ -629,6 +635,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     ? `Join Tournament (${entryFee.toLocaleString()} Coins)`
                     : 'Join Free Tournament'}
             </button>
+
+            <AdSenseSlot
+              key={`ad-join-${selectedTournamentId || 'form'}`}
+              className="w-full overflow-hidden rounded-xl"
+            />
           </form>
         )}
       </div>

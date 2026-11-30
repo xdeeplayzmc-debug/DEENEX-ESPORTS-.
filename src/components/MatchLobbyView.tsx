@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { RoomCredential } from '../types';
+import { AdSenseSlot } from './AdSenseSlot';
 import { BannerImage } from './BannerImage';
 
 interface MatchLobbyViewProps {
@@ -59,6 +60,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
   const [roomCred, setRoomCred] = useState<RoomCredential | null>(null);
   const [credLoading, setCredLoading] = useState(false);
   const [copiedField, setCopiedField] = useState<'id' | 'pass' | null>(null);
+  const [roomViewedTournamentId, setRoomViewedTournamentId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -412,84 +414,110 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                     </div>
                   </div>
 
-                  {!isApproved ? (
-                    <div className="flex items-start gap-3 p-4 rounded-xl bg-[#070910]/80 border border-slate-800 text-sm text-slate-300">
-                      <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                      <p className="leading-relaxed text-xs sm:text-sm">
-                        {activeRegistration.status === 'Rejected'
-                          ? 'Your registration was rejected by an administrator. Custom Room ID and Password are hidden.'
-                          : 'Room ID and Password are restricted to approved participants. Once an admin approves your slot, credentials will appear here automatically.'}
+                  {roomViewedTournamentId !== activeTournamentId ? (
+                    <div className="p-4 rounded-xl bg-[#070910]/80 border border-slate-800 space-y-3">
+                      <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                        Click below to view the Room ID &amp; Password or check the time left to open this tournament.
                       </p>
-                    </div>
-                  ) : isAdminHidden ? (
-                    <div className="p-4 rounded-xl bg-[#070910]/80 border border-slate-800 text-xs sm:text-sm text-slate-300">
-                      Your slot is approved! Admin has saved the room details securely and will make them visible shortly before the match starts.
-                    </div>
-                  ) : isWaitingForRelease ? (
-                    (() => {
-                      const rel = formatCountdown(revealAtMs, nowMs);
-                      return (
-                        <div className="p-4 rounded-xl bg-[#070910]/80 border border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-slate-300">
-                          <span>
-                            Room ID &amp; Password will auto-unlock 5 minutes before match start.
-                          </span>
-                          <span className="font-mono font-bold text-blue-300 tabular-nums shrink-0">
-                            Unlocks in {String(rel.hours).padStart(2, '0')}h:
-                            {String(rel.mins).padStart(2, '0')}m:
-                            {String(rel.secs).padStart(2, '0')}s
-                          </span>
-                        </div>
-                      );
-                    })()
-                  ) : credLoading ? (
-                    <div className="h-20 rounded-xl bg-slate-900/60 animate-pulse" />
-                  ) : !roomCred || (!roomCred.roomId && !roomCred.roomPassword) ? (
-                    <div className="p-4 rounded-xl bg-[#070910]/80 border border-slate-800 text-xs sm:text-sm text-slate-300">
-                      Your slot is approved! The admin has not published the Custom Room ID and Password yet. Check back 5 minutes before match start.
+                      <button
+                        type="button"
+                        onClick={() => setRoomViewedTournamentId(activeTournamentId)}
+                        className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        View Room ID &amp; Password
+                      </button>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 allow-room-copy">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(roomCred.roomId, 'id')}
-                        className="p-3.5 rounded-xl bg-[#070910] hover:bg-[#0D1324] border border-slate-800 hover:border-blue-500/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
-                      >
-                        <div>
-                          <p className="text-[11px] text-slate-400">Room ID (Tap to Copy)</p>
-                          <p className="font-mono text-base font-bold text-white tabular-nums select-text">
-                            {roomCred.roomId}
-                          </p>
-                        </div>
-                        <span className="min-h-[40px] px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0">
-                          {copiedField === 'id' ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          {copiedField === 'id' ? 'Copied' : 'Copy ID'}
-                        </span>
-                      </button>
+                    <div className="space-y-4">
+                      <AdSenseSlot
+                        key={`ad-room-${activeTournamentId}`}
+                        className="w-full overflow-hidden rounded-xl"
+                      />
 
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(roomCred.roomPassword, 'pass')}
-                        className="p-3.5 rounded-xl bg-[#070910] hover:bg-[#0D1324] border border-slate-800 hover:border-violet-500/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
-                      >
-                        <div>
-                          <p className="text-[11px] text-slate-400">Room Password (Tap to Copy)</p>
-                          <p className="font-mono text-base font-bold text-violet-300 tabular-nums select-text">
-                            {roomCred.roomPassword}
+                      {!isApproved ? (
+                        <div className="flex items-start gap-3 p-4 rounded-xl bg-[#070910]/80 border border-slate-800 text-sm text-slate-300">
+                          <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                          <p className="leading-relaxed text-xs sm:text-sm">
+                            {activeRegistration.status === 'Rejected'
+                              ? 'Your registration was rejected by an administrator. Custom Room ID and Password are hidden.'
+                              : 'Room ID and Password are restricted to approved participants. Once an admin approves your slot, credentials will appear here automatically.'}
                           </p>
                         </div>
-                        <span className="min-h-[40px] px-3 py-1.5 rounded-lg bg-violet-600/20 border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0">
-                          {copiedField === 'pass' ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          {copiedField === 'pass' ? 'Copied' : 'Copy Pass'}
-                        </span>
-                      </button>
+                      ) : isAdminHidden || isWaitingForRelease || credLoading || !roomCred || (!roomCred.roomId && !roomCred.roomPassword) ? (
+                        credLoading && !isAdminHidden && !isWaitingForRelease ? (
+                          <div className="h-20 rounded-xl bg-slate-900/60 animate-pulse" />
+                        ) : (
+                          (() => {
+                            const openTargetMs =
+                              revealAtMs > nowMs ? revealAtMs : activeTournament.startTimestamp;
+                            const rel = formatCountdown(openTargetMs, nowMs);
+                            return (
+                              <div className="p-4 rounded-xl bg-[#070910]/80 border border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-slate-300">
+                                <span>
+                                  Room ID &amp; Password not yet released by Admin. Time left to open the tournament:
+                                </span>
+                                {rel.ended ? (
+                                  <span className="font-mono font-bold text-amber-300 shrink-0">
+                                    Opening soon — waiting for Admin
+                                  </span>
+                                ) : (
+                                  <span className="font-mono font-bold text-blue-300 tabular-nums shrink-0">
+                                    {rel.days > 0 ? `${String(rel.days).padStart(2, '0')}d : ` : ''}
+                                    {String(rel.hours).padStart(2, '0')}h :{' '}
+                                    {String(rel.mins).padStart(2, '0')}m :{' '}
+                                    {String(rel.secs).padStart(2, '0')}s
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()
+                        )
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 allow-room-copy">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(roomCred.roomId, 'id')}
+                            className="p-3.5 rounded-xl bg-[#070910] hover:bg-[#0D1324] border border-slate-800 hover:border-blue-500/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                          >
+                            <div>
+                              <p className="text-[11px] text-slate-400">Room ID (Tap to Copy)</p>
+                              <p className="font-mono text-base font-bold text-white tabular-nums select-text">
+                                {roomCred.roomId}
+                              </p>
+                            </div>
+                            <span className="min-h-[40px] px-3 py-1.5 rounded-lg bg-blue-600/20 border border-blue-500/40 text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0">
+                              {copiedField === 'id' ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {copiedField === 'id' ? 'Copied' : 'Copy ID'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(roomCred.roomPassword, 'pass')}
+                            className="p-3.5 rounded-xl bg-[#070910] hover:bg-[#0D1324] border border-slate-800 hover:border-violet-500/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                          >
+                            <div>
+                              <p className="text-[11px] text-slate-400">Room Password (Tap to Copy)</p>
+                              <p className="font-mono text-base font-bold text-violet-300 tabular-nums select-text">
+                                {roomCred.roomPassword}
+                              </p>
+                            </div>
+                            <span className="min-h-[40px] px-3 py-1.5 rounded-lg bg-violet-600/20 border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0">
+                              {copiedField === 'pass' ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {copiedField === 'pass' ? 'Copied' : 'Copy Pass'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
