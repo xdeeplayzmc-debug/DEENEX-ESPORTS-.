@@ -289,7 +289,18 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             </button>
           )}
         </div>
-
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6031530174090864"
+     crossorigin="anonymous"></script>
+<!-- DeeNex Display Ad -->
+<ins class="adsbygoogle"
+     style="display:block"
+     data-ad-client="ca-pub-6031530174090864"
+     data-ad-slot="9148511405"
+     data-ad-format="auto"
+     data-full-width-responsive="true"></ins>
+<script>
+     (adsbygoogle = window.adsbygoogle || []).push({});
+</script>
         {!user ? (
           <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-6 sm:p-8 text-center space-y-4">
             <UserPlus className="w-10 h-10 text-blue-400 mx-auto" />
