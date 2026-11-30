@@ -7,10 +7,8 @@ import {
   BellRing,
   Calendar,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  ClipboardCheck,
   Clock,
   Coins,
   Copy,
@@ -30,7 +28,6 @@ import {
   Trophy,
   Users,
   Wallet,
-  XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS, BANNER_PRESETS } from '../firebase';
@@ -57,7 +54,6 @@ type AdminSection =
   | 'wallets'
   | 'tournaments'
   | 'rooms'
-  | 'registrations'
   | 'announcements'
   | 'results'
   | 'users';
@@ -172,7 +168,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [confirmDeleteTourneyId, setConfirmDeleteTourneyId] = useState<string | null>(null);
   const [copiedUidKey, setCopiedUidKey] = useState<string | null>(null);
   const [busyRegIds, setBusyRegIds] = useState<Record<string, boolean>>({});
-  const [bulkApproving, setBulkApproving] = useState(false);
 
   // Room credentials & visibility state
   const [roomTourneyId, setRoomTourneyId] = useState('');
@@ -180,11 +175,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [roomPassInput, setRoomPassInput] = useState('');
   const [roomVisMode, setRoomVisMode] = useState<'now' | 'before5m' | 'hidden'>('before5m');
   const [roomSaving, setRoomSaving] = useState(false);
-
-  // Registrations filter
-  const [regTourneyFilter, setRegTourneyFilter] = useState('ALL');
-  const [regStatusFilter, setRegStatusFilter] = useState('ALL');
-  const [regSearch, setRegSearch] = useState('');
 
   // Announcements state
   const [annTitle, setAnnTitle] = useState('');
@@ -237,8 +227,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
   const [removingUid, setRemovingUid] = useState<string | null>(null);
 
-  const pendingCount = useMemo(
-    () => allRegistrations.filter((r) => r.status === 'Pending').length,
+  const totalJoinedEntries = useMemo(
+    () => allRegistrations.filter((r) => r.status !== 'Rejected').length,
     [allRegistrations],
   );
   const totalPrizeSum = useMemo(
@@ -336,23 +326,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       );
     });
   }, [tournaments, tourneySearch, tourneyStatusFilter, registrationsByTournament]);
-
-  const filteredRegistrations = useMemo(() => {
-    const q = regSearch.trim().toLowerCase();
-    return allRegistrations.filter((r) => {
-      if (regTourneyFilter !== 'ALL' && r.tournamentId !== regTourneyFilter) return false;
-      if (regStatusFilter !== 'ALL' && r.status !== regStatusFilter) return false;
-      if (!q) return true;
-      return (
-        (r.ign || '').toLowerCase().includes(q) ||
-        (r.playerName || '').toLowerCase().includes(q) ||
-        (r.ffUid || '').includes(q) ||
-        (r.registrationCode || '').toLowerCase().includes(q) ||
-        (r.teamName || '').toLowerCase().includes(q) ||
-        (r.tournamentTitle || '').toLowerCase().includes(q)
-      );
-    });
-  }, [allRegistrations, regTourneyFilter, regStatusFilter, regSearch]);
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -764,31 +737,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     }
   };
 
-  const handleQuickRegAction = async (docId: string, status: 'Approved' | 'Rejected') => {
+  const handleRemoveJoinedPlayer = async (docId: string) => {
     setBusyRegIds((prev) => ({ ...prev, [docId]: true }));
     try {
-      await updateRegistrationStatus(docId, status);
+      await updateRegistrationStatus(docId, 'Rejected');
     } finally {
       setBusyRegIds((prev) => {
         const next = { ...prev };
         delete next[docId];
         return next;
       });
-    }
-  };
-
-  const handleBulkApprovePending = async (regs: typeof allRegistrations) => {
-    const pendingList = regs.filter((r) => r.status === 'Pending');
-    if (pendingList.length === 0) return;
-    setBulkApproving(true);
-    try {
-      for (const r of pendingList) {
-        const docId = r.id || `${r.tournamentId}_${r.userId}`;
-        await updateRegistrationStatus(docId, 'Approved');
-      }
-      showToast(`Approved ${pendingList.length} pending player(s).`, 'success');
-    } finally {
-      setBulkApproving(false);
     }
   };
 
@@ -803,7 +761,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }> = [
     { key: 'overview', label: 'Overview', icon: LayoutDashboard },
     { key: 'tournaments', label: `Tournaments (${tournaments.length})`, icon: Swords },
-    { key: 'registrations', label: `Registrations (${pendingCount})`, icon: ClipboardCheck },
     { key: 'rooms', label: 'Room ID & Pass', icon: KeyRound },
     { key: 'wallets', label: 'Wallet Management', icon: Wallet },
     { key: 'announcements', label: 'Notifications', icon: BellRing },
@@ -882,33 +839,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setRegStatusFilter('ALL');
-                    setSection('registrations');
-                  }}
+                  onClick={() => setSection('tournaments')}
                   className="bg-[#0D101B] hover:border-blue-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
                 >
-                  <p className="text-xs text-slate-400">Total Registrations</p>
+                  <p className="text-xs text-slate-400">Total Joined Entries</p>
                   <p className="font-mono text-3xl font-bold text-blue-300 tabular-nums mt-1">
-                    {allRegistrations.length}
+                    {totalJoinedEntries}
                   </p>
-                  <p className="text-[11px] text-slate-400 mt-1">Across all matches</p>
+                  <p className="text-[11px] text-slate-400 mt-1">Instant auto-join across matches</p>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setRegStatusFilter('Pending');
-                    setSection('registrations');
-                  }}
-                  className="bg-[#0D101B] hover:border-amber-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
+                  onClick={() => setSection('users')}
+                  className="bg-[#0D101B] hover:border-emerald-500/45 border border-slate-800/90 rounded-2xl p-5 text-left transition-colors cursor-pointer"
                 >
-                  <p className="text-xs text-slate-400">Pending Approvals</p>
-                  <p className="font-mono text-3xl font-bold text-amber-300 tabular-nums mt-1">
-                    {pendingCount}
+                  <p className="text-xs text-slate-400">Registered Players</p>
+                  <p className="font-mono text-3xl font-bold text-emerald-300 tabular-nums mt-1">
+                    {allUsers.length}
                   </p>
-                  <p className="text-[11px] text-amber-300/90 mt-1">
-                    {pendingCount > 0 ? 'Click to review queue' : 'All caught up'}
-                  </p>
+                  <p className="text-[11px] text-slate-400 mt-1">View player accounts</p>
                 </button>
                 <button
                   type="button"
@@ -1001,16 +950,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <th className="py-2.5 px-4 font-semibold">Tournament</th>
                           <th className="py-2.5 px-3 font-semibold">Mode / Status</th>
                           <th className="py-2.5 px-3 font-semibold text-right">Joined</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Pending</th>
                           <th className="py-2.5 px-4 font-semibold text-right">Roster</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70">
                         {tournaments.map((t) => {
                           const joinedRegs = registrationsByTournament[t.id] || [];
-                          const pendingInMatch = joinedRegs.filter(
-                            (r) => r.status === 'Pending',
-                          ).length;
                           const joinedTotal = Math.max(t.registeredCount, joinedRegs.length);
                           return (
                             <tr
@@ -1040,15 +985,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               </td>
                               <td className="py-3 px-3 text-right font-mono tabular-nums text-white font-semibold whitespace-nowrap">
                                 {joinedTotal}/{t.totalSlots}
-                              </td>
-                              <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                                <span
-                                  className={
-                                    pendingInMatch > 0 ? 'text-amber-300 font-semibold' : 'text-slate-500'
-                                  }
-                                >
-                                  {pendingInMatch}
-                                </span>
                               </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
                                 <button
@@ -1776,8 +1712,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             {filteredTournamentsList.map((t) => {
               const isBeingEdited = editingId === t.id;
               const joinedRegs = registrationsByTournament[t.id] || [];
-              const approvedCount = joinedRegs.filter((r) => r.status === 'Approved').length;
-              const pendingInMatch = joinedRegs.filter((r) => r.status === 'Pending').length;
               const joinedCount = joinedRegs.length;
               const fillPct = Math.min(
                 100,
@@ -1818,14 +1752,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           <span className="font-mono tabular-nums">
                             {t.totalSlots} slots
                           </span>
-                          {pendingInMatch > 0 && (
-                            <>
-                              <span>·</span>
-                              <span className="text-amber-300 font-semibold tabular-nums">
-                                {pendingInMatch} pending
-                              </span>
-                            </>
-                          )}
                           {isBeingEdited && (
                             <>
                               <span>·</span>
@@ -1973,13 +1899,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                               Joined Players ({joinedCount})
                             </span>
                             <span className="mx-1.5 text-slate-600">·</span>
-                            <span className="text-emerald-400 tabular-nums">
-                              {approvedCount} Approved
-                            </span>
-                            <span className="mx-1.5 text-slate-600">·</span>
-                            <span className="text-amber-300 tabular-nums">
-                              {pendingInMatch} Pending
-                            </span>
+                            <span className="text-emerald-400">Auto-Joined</span>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
@@ -2003,17 +1923,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                   <Copy className="w-3 h-3" />
                                 )}
                                 Copy All Names &amp; UIDs
-                              </button>
-                            )}
-                            {pendingInMatch > 0 && (
-                              <button
-                                type="button"
-                                disabled={bulkApproving}
-                                onClick={() => void handleBulkApprovePending(joinedRegs)}
-                                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                {bulkApproving ? 'Approving...' : `Approve All (${pendingInMatch})`}
                               </button>
                             )}
                           </div>
@@ -2081,37 +1990,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                                         )}
                                       </td>
                                       <td className="py-2.5 px-3 whitespace-nowrap">
-                                        <span
-                                          className={`font-semibold ${
-                                            reg.status === 'Approved'
-                                              ? 'text-emerald-400'
-                                              : 'text-amber-400'
-                                          }`}
-                                        >
-                                          {reg.status}
+                                        <span className="font-semibold text-emerald-400">
+                                          Joined
                                         </span>
                                       </td>
                                       <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                                        <div className="inline-flex items-center gap-1.5">
-                                          {reg.status !== 'Approved' && (
-                                            <button
-                                              type="button"
-                                              disabled={isBusy}
-                                              onClick={() => void handleQuickRegAction(docId, 'Approved')}
-                                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
-                                            >
-                                              Approve
-                                            </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            disabled={isBusy}
-                                            onClick={() => void handleQuickRegAction(docId, 'Rejected')}
-                                            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
-                                          >
-                                            Remove
-                                          </button>
-                                        </div>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={() => void handleRemoveJoinedPlayer(docId)}
+                                          className="min-h-[30px] px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                        >
+                                          Remove
+                                        </button>
                                       </td>
                                     </tr>
                                   );
@@ -2144,7 +2035,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Save Room ID and Password early—even before 5 minutes—as a hidden draft, set it to auto-unlock 5 minutes before match start, or show it immediately. Approved players can unlock and copy credentials securely in their Match Lobby.
+              Save Room ID and Password early—even before 5 minutes—as a hidden draft, set it to auto-unlock 5 minutes before match start, or show it immediately. Joined players can unlock and copy credentials securely in their Match Lobby.
             </p>
 
             <div className="space-y-4">
@@ -2257,7 +2148,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <span className="text-xs text-slate-400">Instant Admin Override</span>
             </div>
             <p className="text-xs text-slate-400">
-              Toggle Room ID &amp; Password visibility on or off for approved players at any time.
+              Toggle Room ID &amp; Password visibility on or off for joined players at any time.
             </p>
 
             <div className="space-y-3">
@@ -2279,7 +2170,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                             ? 'Status: Hidden by Admin'
                             : isScheduled
                               ? `Status: Scheduled (${new Date(t.roomRevealAt!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
-                              : 'Status: Visible to Approved Players'}
+                              : 'Status: Visible to Joined Players'}
                         </p>
                       </div>
 
@@ -2325,158 +2216,6 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 })}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* SECTION: REGISTRATIONS APPROVAL */}
-      {section === 'registrations' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5 flex-1">
-              <div className="relative min-w-[210px] flex-1 max-w-xs">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={regSearch}
-                  onChange={(e) => setRegSearch(e.target.value)}
-                  placeholder="Search Game Name, UID, or ticket..."
-                  className="w-full min-h-[42px] pl-8 pr-3 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <select
-                value={regTourneyFilter}
-                onChange={(e) => setRegTourneyFilter(e.target.value)}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
-              >
-                <option value="ALL">All Tournaments</option>
-                {tournaments.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={regStatusFilter}
-                onChange={(e) => setRegStatusFilter(e.target.value)}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white"
-              >
-                <option value="ALL">All Active Requests</option>
-                <option value="Pending">Pending</option>
-                <option value="Approved">Approved</option>
-              </select>
-            </div>
-
-            {filteredRegistrations.some((r) => r.status === 'Pending') && (
-              <button
-                type="button"
-                disabled={bulkApproving}
-                onClick={() => void handleBulkApprovePending(filteredRegistrations)}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                {bulkApproving
-                  ? 'Approving...'
-                  : `Approve All Pending (${filteredRegistrations.filter((r) => r.status === 'Pending').length})`}
-              </button>
-            )}
-          </div>
-
-          {filteredRegistrations.length === 0 ? (
-            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-8 text-center text-sm text-slate-400">
-              No registrations match the current filters.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {filteredRegistrations.map((reg) => {
-                const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
-                const isBusy = Boolean(busyRegIds[docId]);
-                const regCopyKey = `reg_uid_${docId}`;
-                return (
-                  <div
-                    key={docId}
-                    className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                        <span className="font-mono text-blue-300">{reg.registrationCode}</span>
-                        <span>·</span>
-                        <span>{reg.tournamentTitle}</span>
-                        <span>·</span>
-                        <span>{reg.mode}</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-semibold text-white">
-                          {reg.playerName && reg.playerName !== reg.ign
-                            ? `${reg.ign} (${reg.playerName})`
-                            : reg.ign}{' '}
-                          — <span className="font-mono text-slate-300 tabular-nums">UID {reg.ffUid}</span>
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopyText(reg.ffUid, regCopyKey, `${reg.ign} UID`)
-                          }
-                          className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-                          aria-label={`Copy UID for ${reg.ign}`}
-                        >
-                          {copiedUidKey === regCopyKey ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap gap-3 text-xs text-slate-400">
-                        {reg.teamName && <span>Team: {reg.teamName}</span>}
-                        {reg.teammateUids.length > 0 && (
-                          <span className="font-mono">
-                            Teammates: {reg.teammateUids.join(', ')}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`text-xs font-semibold mr-2 ${
-                          reg.status === 'Approved'
-                            ? 'text-emerald-400'
-                            : reg.status === 'Rejected'
-                              ? 'text-red-400'
-                              : 'text-amber-400'
-                        }`}
-                      >
-                        {reg.status}
-                      </span>
-                      {reg.status !== 'Approved' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleQuickRegAction(docId, 'Approved')}
-                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Approve
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleQuickRegAction(docId, 'Rejected')}
-                        title="Reject request, refund any entry coins, and automatically delete"
-                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Reject &amp; Delete
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
       )}
 

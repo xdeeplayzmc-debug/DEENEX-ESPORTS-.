@@ -520,7 +520,7 @@ service cloud.firestore {
         'entryFeePaid' in incoming() &&
         registrationId == incoming().tournamentId + '_' + request.auth.uid &&
         incoming().userId == request.auth.uid &&
-        incoming().status == 'Pending' &&
+        incoming().status == 'Approved' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         exists(/databases/$(database)/documents/tournaments/$(incoming().tournamentId)) &&

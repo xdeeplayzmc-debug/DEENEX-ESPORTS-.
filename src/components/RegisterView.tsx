@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   CheckCircle2,
-  Clock,
   Coins,
   ShieldAlert,
   Ticket,
@@ -379,26 +378,18 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   };
 
   const renderStatusLabel = (status: Registration['status']) => {
-    if (status === 'Approved') {
-      return (
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          Approved
-        </span>
-      );
-    }
     if (status === 'Rejected') {
       return (
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-400">
           <XCircle className="w-3.5 h-3.5" />
-          Rejected
+          Removed
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400">
-        <Clock className="w-3.5 h-3.5" />
-        Pending
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+        <CheckCircle2 className="w-3.5 h-3.5" />
+        Joined
       </span>
     );
   };
@@ -437,7 +428,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <div className="space-y-1">
               <h2 className="font-display text-2xl font-bold text-white">Sign In Required</h2>
               <p className="text-sm text-slate-400 max-w-md mx-auto">
-                Authenticate with Google so your registration ID, approval status, and private room access stay securely tied to your player account.
+                Authenticate with Google so your registration ID, joined matches, and private room access stay securely tied to your player account.
               </p>
             </div>
             <button
@@ -484,7 +475,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               {confirmedReg.entryFeePaid > 0
                 ? `${confirmedReg.entryFeePaid.toLocaleString()} Coins were deducted from your Virtual Coin Wallet. `
                 : 'Free tournament entry confirmed — 0 Coins deducted. '}
-              Once an admin reviews and approves your entry, the Custom Room ID and Password will unlock automatically inside the Match Lobby.
+              You have automatically joined this tournament. The Custom Room ID and Password will unlock inside the Match Lobby once released.
             </p>
 
             <div className="flex flex-wrap gap-3">
@@ -625,7 +616,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       Already Registered ({alreadyRegistered.registrationCode})
                     </p>
                     <p className="text-xs text-slate-300">
-                      Current status: {alreadyRegistered.status}
+                      Status: Joined
                     </p>
                   </div>
                   <button
@@ -801,7 +792,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
         {!user ? (
           <div className="bg-[#0D101B] border border-slate-800/80 rounded-2xl p-6 text-sm text-slate-400">
-            Sign in to view your registration tickets and approval status.
+            Sign in to view your joined tournament tickets.
           </div>
         ) : myRegistrations.length === 0 ? (
           <div className="bg-[#0D101B] border border-slate-800/80 rounded-2xl p-6 text-center space-y-2">

@@ -241,7 +241,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
           >
             {myRegistrations.map((reg) => (
               <option key={reg.tournamentId} value={reg.tournamentId}>
-                {reg.tournamentTitle} ({reg.status})
+                {reg.tournamentTitle} (Joined)
               </option>
             ))}
           </select>
@@ -398,17 +398,17 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                       {activeRegistration.status === 'Approved' ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
                           <CheckCircle2 className="w-4 h-4" />
-                          Approved Participant
+                          Joined
                         </span>
                       ) : activeRegistration.status === 'Rejected' ? (
                         <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-400">
                           <XCircle className="w-4 h-4" />
-                          Rejected
+                          Removed
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-400">
-                          <Clock className="w-4 h-4" />
-                          Pending Approval
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
+                          <CheckCircle2 className="w-4 h-4" />
+                          Joined
                         </span>
                       )}
                     </div>
@@ -440,8 +440,8 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                           <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                           <p className="leading-relaxed text-xs sm:text-sm">
                             {activeRegistration.status === 'Rejected'
-                              ? 'Your registration was rejected by an administrator. Custom Room ID and Password are hidden.'
-                              : 'Room ID and Password are restricted to approved participants. Once an admin approves your slot, credentials will appear here automatically.'}
+                              ? 'Your entry was removed by an administrator. Custom Room ID and Password are hidden.'
+                              : 'Syncing your automatic tournament entry... Custom Room ID and Password will appear here as soon as released.'}
                           </p>
                         </div>
                       ) : isAdminHidden || isWaitingForRelease || credLoading || !roomCred || (!roomCred.roomId && !roomCred.roomPassword) ? (

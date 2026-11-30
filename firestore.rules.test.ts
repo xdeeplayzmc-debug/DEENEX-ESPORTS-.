@@ -14,19 +14,19 @@ export interface SecurityTestCase {
 export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
   {
     id: 1,
-    name: 'Pending participant reading custom room credentials',
+    name: 'Non-participant reading custom room credentials',
     path: '/tournaments/tourney_1/roomCredentials/secret',
     operation: 'get',
     expected: 'PERMISSION_DENIED',
-    rationale: 'Only Approved participants or verified admins can read roomCredentials/secret.',
+    rationale: 'Only joined Approved participants or verified admins can read roomCredentials/secret.',
   },
   {
     id: 2,
-    name: 'Player self-approving own registration',
+    name: 'Player modifying registration fields after joining',
     path: '/registrations/tourney_1_player1',
     operation: 'update',
     expected: 'PERMISSION_DENIED',
-    rationale: 'Only admins can update registration status.',
+    rationale: 'Only admins can update or remove an existing registration.',
   },
   {
     id: 3,

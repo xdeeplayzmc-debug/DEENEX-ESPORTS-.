@@ -1112,16 +1112,24 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, [authReady, user, isAdmin, results]);
 
-  // Automatically remove any legacy Rejected registrations from Firestore
+  // Automatically remove legacy Rejected registrations and auto-approve any legacy Pending registrations
   useEffect(() => {
     if (!authReady || !user || !isAdmin || allRegistrations.length === 0) return;
     const rejected = allRegistrations.filter((r) => r.status === 'Rejected');
-    if (rejected.length === 0) return;
+    const pending = allRegistrations.filter((r) => r.status === 'Pending');
+    if (rejected.length === 0 && pending.length === 0) return;
 
     const batch = writeBatch(db);
     for (const reg of rejected) {
       const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
       batch.delete(doc(db, 'registrations', docId));
+    }
+    for (const reg of pending) {
+      const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
+      batch.update(doc(db, 'registrations', docId), {
+        status: 'Approved',
+        updatedAt: serverTimestamp(),
+      });
     }
     void batch.commit().catch(() => {
       // Ignore transient batch cleanup error
@@ -1385,7 +1393,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             teamName: freshTourney.mode === 'SOLO' ? '' : clampStr(teamName, 50),
             teammateUids: cleanTeammates,
             entryFeePaid: entryFee,
-            status: 'Pending' as RegistrationStatus,
+            status: 'Approved' as RegistrationStatus,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -1731,12 +1739,16 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               tx.get(reminderRef),
             ]);
 
+            const tourneyStatus = tourneySnap.exists()
+              ? (tourneySnap.data() as Tournament).status
+              : 'Upcoming';
+
             if (playerSnap.exists()) {
               const pData = playerSnap.data() as UserProfile;
               const currentJoined = typeof pData.totalJoined === 'number' ? pData.totalJoined : 0;
               const nextJoined = reg.status !== 'Rejected' ? Math.max(0, currentJoined - 1) : currentJoined;
 
-              if (reg.status === 'Pending' && feePaid > 0) {
+              if (reg.status !== 'Rejected' && feePaid > 0 && tourneyStatus !== 'Completed') {
                 const currentBal = typeof pData.walletBalance === 'number' ? pData.walletBalance : 0;
                 const nextBal = currentBal + feePaid;
                 tx.update(playerRef, {
@@ -1790,8 +1802,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         showToast(
           deletedOnReject
             ? refundedAmount > 0
-              ? `Registration rejected, removed, and ${refundedAmount.toLocaleString()} Coins refunded to player wallet.`
-              : 'Registration rejected and automatically removed.'
+              ? `Player removed and ${refundedAmount.toLocaleString()} Coins refunded to wallet.`
+              : 'Player removed from tournament.'
             : `Registration ${status.toLowerCase()}.`,
           'success',
         );
