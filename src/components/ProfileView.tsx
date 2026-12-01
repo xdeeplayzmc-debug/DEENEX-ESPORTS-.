@@ -57,6 +57,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
   const [ign, setIgn] = useState('');
   const [ffUid, setFfUid] = useState('');
   const [phone, setPhone] = useState('');
@@ -66,6 +67,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   useEffect(() => {
     if (userProfile) {
       setDisplayName(userProfile.displayName || '');
+      setUsername(userProfile.username || '');
       setIgn(userProfile.ign || '');
       setFfUid(userProfile.ffUid || '');
       setPhotoURL(userProfile.photoURL || ASSETS.defaultAvatar);
@@ -101,6 +103,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     try {
       await updateUserProfile({
         displayName: displayName.trim(),
+        username: username.trim(),
         ign: ign.trim(),
         ffUid: ffUid.trim(),
         photoURL: photoURL.trim() || ASSETS.defaultAvatar,
@@ -158,6 +161,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {userProfile?.displayName || user.displayName || 'Arena Player'}
             </h1>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+              {userProfile?.username && (
+                <>
+                  <span className="font-mono text-blue-300">@{userProfile.username}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
               <span>
                 IGN:{' '}
                 <strong className="text-slate-200">{userProfile?.ign || 'Not set'}</strong>
@@ -236,6 +245,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#070910] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="prof-username" className="block text-xs font-semibold text-slate-300">
+                DeeNex Handle (for DNex Coins Transfers)
+              </label>
+              <input
+                id="prof-username"
+                type="text"
+                maxLength={32}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="e.g. vortex_ff"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#070910] border border-slate-800 text-sm font-mono text-white focus:outline-none focus:border-blue-500"
               />
             </div>
             <div className="space-y-1.5">
@@ -324,9 +347,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-[#0D101B] border border-amber-500/35 rounded-2xl p-5 flex items-center justify-between gap-3">
           <div>
-            <p className="text-xs text-amber-300">Virtual Coin Wallet</p>
+            <p className="text-xs text-amber-300">DNex Coins Wallet (Demo)</p>
             <p className="font-mono text-2xl font-bold text-white tabular-nums mt-1">
-              {walletBalance.toLocaleString()} Coins
+              {walletBalance.toLocaleString()} DNex
             </p>
           </div>
           <button
@@ -335,7 +358,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="min-h-[40px] px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Coins className="w-3.5 h-3.5 text-amber-300" />
-            Coin Wallet
+            DNex Wallet
           </button>
         </div>
         <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
@@ -351,9 +374,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </p>
         </div>
         <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-          <p className="text-xs text-slate-400">Total Coins Won</p>
+          <p className="text-xs text-slate-400">Total DNex Coins Won</p>
           <p className="font-mono text-2xl font-bold text-violet-300 tabular-nums mt-1">
-            {(userProfile?.totalEarnings ?? 0).toLocaleString()} Coins
+            {(userProfile?.totalEarnings ?? 0).toLocaleString()} DNex
           </p>
         </div>
       </section>

@@ -12,7 +12,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -34,25 +34,51 @@ import {
   handleFirestoreError,
 } from '../firebase';
 import {
+  AdminAuditLog,
   AdminWalletAction,
   AdminWalletLog,
   Announcement,
   KillRewardEntry,
+  LedgerTransaction,
   MatchReminder,
   NotificationPreference,
+  PaymentSession,
   PayoutStatus,
+  PlayerDirectoryEntry,
   Registration,
   RegistrationStatus,
   RoomCredential,
+  SecurityEvent,
+  SecurityEventType,
+  SecuritySeverity,
   Tournament,
   TournamentMode,
   TournamentResult,
   TournamentStatus,
   UserPrivateContact,
   UserProfile,
+  UserWalletNotification,
+  WalletAccount,
+  WalletNotificationCategory,
+  WalletStatus,
   WalletTransaction,
   WinnerPlacement,
+  WithdrawalRequest,
 } from '../types';
+import {
+  DEMO_QR_DURATION_SECONDS,
+  MAX_SESSION_COINS,
+  buildDemoQrPayload,
+  canConfirmDemoSession,
+  cleanTestMobileDigits,
+  generateSessionCode,
+  generateTxGroupId,
+  generateWithdrawalCode,
+  normalizeHandleKey,
+  validateCoinAmount,
+  validateTransferOperation,
+  validateWithdrawalRequestOperation,
+} from '../utils/walletEngine';
 
 const REMINDER_LEAD_MS = 5 * 60 * 1000; // 5 minutes before match start
 
@@ -73,9 +99,20 @@ interface ArenaContextValue {
   authReady: boolean;
   isAdmin: boolean;
   userProfile: UserProfile | null;
+  walletAccount: WalletAccount | null;
   walletBalance: number;
   walletTransactions: WalletTransaction[];
+  ledgerTransactions: LedgerTransaction[];
+  paymentSessions: PaymentSession[];
+  withdrawalRequests: WithdrawalRequest[];
+  walletNotifications: UserWalletNotification[];
   adminWalletLogs: AdminWalletLog[];
+  adminAuditLogs: AdminAuditLog[];
+  securityEvents: SecurityEvent[];
+  allWallets: WalletAccount[];
+  allLedgerTransactions: LedgerTransaction[];
+  allPaymentSessions: PaymentSession[];
+  allWithdrawalRequests: WithdrawalRequest[];
   userContact: UserPrivateContact | null;
   notificationPref: NotificationPreference | null;
   matchReminders: MatchReminder[];
@@ -101,6 +138,36 @@ interface ArenaContextValue {
   sendTestPushReminder: () => Promise<void>;
   dismissMatchReminder: (reminderId: string) => Promise<void>;
   dismissBroadcastAlert: (announcementId: string) => void;
+  createDemoPaymentSession: (amount: number) => Promise<PaymentSession>;
+  submitDemoSessionForVerification: (sessionId: string) => Promise<void>;
+  expirePaymentSession: (sessionId: string, notifyUser?: boolean) => Promise<void>;
+  adminConfirmDemoSession: (sessionId: string, note?: string) => Promise<void>;
+  adminRejectDemoSession: (sessionId: string, note?: string) => Promise<void>;
+  lookupPaymentRecipient: (queryText: string) => Promise<PlayerDirectoryEntry | null>;
+  sendDnexCoins: (payload: {
+    recipientUid: string;
+    amount: number;
+    description?: string;
+    idempotencyKey?: string;
+  }) => Promise<string>;
+  submitWithdrawalSimulation: (payload: {
+    amount: number;
+    testMobileNumber: string;
+    idempotencyKey?: string;
+  }) => Promise<WithdrawalRequest>;
+  cancelWithdrawalSimulation: (requestId: string) => Promise<void>;
+  adminProcessWithdrawal: (
+    requestId: string,
+    decision: 'Approved' | 'Rejected',
+    note?: string,
+  ) => Promise<void>;
+  adminToggleWalletFreeze: (
+    targetUid: string,
+    nextStatus: WalletStatus,
+    note?: string,
+  ) => Promise<void>;
+  markWalletNotificationRead: (notifId: string) => Promise<void>;
+  markAllWalletNotificationsRead: () => Promise<void>;
   adminUpdatePlayerCoins: (
     targetUid: string,
     action: AdminWalletAction,
@@ -111,6 +178,7 @@ interface ArenaContextValue {
   registerForTournament: (payload: RegisterPayload) => Promise<Registration>;
   updateUserProfile: (updates: {
     displayName: string;
+    username?: string;
     ign: string;
     ffUid: string;
     photoURL: string;
@@ -173,6 +241,23 @@ function clampStr(val: string, max: number): string {
   return (val || '').trim().slice(0, max);
 }
 
+function getTsMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object') {
+    const obj = ts as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        return 0;
+      }
+    }
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  }
+  return 0;
+}
+
 export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -181,11 +266,24 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [dataLoading, setDataLoading] = useState(true);
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [walletAccount, setWalletAccount] = useState<WalletAccount | null>(null);
   const [userContact, setUserContact] = useState<UserPrivateContact | null>(null);
   const [notificationPref, setNotificationPref] = useState<NotificationPreference | null>(null);
   const [matchReminders, setMatchReminders] = useState<MatchReminder[]>([]);
   const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
+  const [ledgerTransactions, setLedgerTransactions] = useState<LedgerTransaction[]>([]);
+  const [paymentSessions, setPaymentSessions] = useState<PaymentSession[]>([]);
+  const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequest[]>([]);
+  const [walletNotifications, setWalletNotifications] = useState<UserWalletNotification[]>([]);
+
   const [adminWalletLogs, setAdminWalletLogs] = useState<AdminWalletLog[]>([]);
+  const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLog[]>([]);
+  const [securityEvents, setSecurityEvents] = useState<SecurityEvent[]>([]);
+  const [allWallets, setAllWallets] = useState<WalletAccount[]>([]);
+  const [allLedgerTransactions, setAllLedgerTransactions] = useState<LedgerTransaction[]>([]);
+  const [allPaymentSessions, setAllPaymentSessions] = useState<PaymentSession[]>([]);
+  const [allWithdrawalRequests, setAllWithdrawalRequests] = useState<WithdrawalRequest[]>([]);
+
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported',
   );
@@ -205,11 +303,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [toast, setToast] = useState<{ id: number; type: 'success' | 'error' | 'info'; message: string } | null>(
     null,
   );
-  const seededOnceRef = useRef(false);
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
   const triggeredRemindersRef = useRef<Set<string>>(new Set());
   const announcementsLoadedRef = useRef(false);
   const seenAnnouncementIdsRef = useRef<Set<string>>(new Set());
+  const recentSessionCreatesRef = useRef<number[]>([]);
+  const inFlightTxRef = useRef<Set<string>>(new Set());
+  const knownIdempotencyKeysRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     const id = Date.now();
@@ -279,25 +379,102 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
   const isAdmin = isPrimaryAdmin || isAdminDoc;
 
-  // Bootstrap or sync user profile on login
+  const pushUserNotification = useCallback(
+    async (params: {
+      targetUserId: string;
+      category: WalletNotificationCategory;
+      title: string;
+      message: string;
+      referenceId?: string;
+    }) => {
+      try {
+        const notifId = generateTxGroupId('NTF');
+        await setDoc(doc(db, 'users', params.targetUserId, 'notifications', notifId), {
+          id: notifId,
+          userId: params.targetUserId,
+          category: params.category,
+          title: clampStr(params.title, 100),
+          message: clampStr(params.message, 300),
+          referenceId: clampStr(params.referenceId || '', 128),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal notification write error
+      }
+    },
+    [],
+  );
+
+  const recordSecurityEvent = useCallback(
+    async (params: {
+      userId: string;
+      userName: string;
+      eventType: SecurityEventType;
+      severity: SecuritySeverity;
+      reason: string;
+      referenceId?: string;
+      amountAttempted?: number;
+      blocked?: boolean;
+    }) => {
+      try {
+        const eventId = generateTxGroupId('SEC');
+        await setDoc(doc(db, 'security_events', eventId), {
+          id: eventId,
+          userId: clampStr(params.userId, 128),
+          userName: clampStr(params.userName || 'Player', 80) || 'Player',
+          eventType: params.eventType,
+          severity: params.severity,
+          reason: clampStr(params.reason, 240),
+          referenceId: clampStr(params.referenceId || '', 128),
+          amountAttempted: Number.isFinite(params.amountAttempted) ? Number(params.amountAttempted) : 0,
+          blocked: params.blocked !== false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal security telemetry error
+      }
+    },
+    [],
+  );
+
+  // Bootstrap or sync user profile, wallet account, and recipient directory on login
   const ensureUserDoc = useCallback(async (firebaseUser: User) => {
     const userRef = doc(db, 'users', firebaseUser.uid);
     const contactRef = doc(db, 'users', firebaseUser.uid, 'private', 'contact');
+    const walletRef = doc(db, 'wallets', firebaseUser.uid);
+    const dirRef = doc(db, 'player_directory', firebaseUser.uid);
+
     try {
-      const snap = await getDoc(userRef);
-      if (!snap.exists()) {
-        const fallbackName =
-          firebaseUser.displayName ||
-          firebaseUser.email?.split('@')[0] ||
-          'Arena Player';
-        const safePhoto =
-          firebaseUser.photoURL && firebaseUser.photoURL.length <= 500
-            ? firebaseUser.photoURL
-            : ASSETS.defaultAvatar;
-        const batch = writeBatch(db);
-        batch.set(userRef, {
+      const [userSnap, walletSnap, dirSnap] = await Promise.all([
+        getDoc(userRef),
+        getDoc(walletRef),
+        getDoc(dirRef),
+      ]);
+
+      const fallbackName =
+        clampStr(
+          firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Arena Player',
+          80,
+        ) || 'Arena Player';
+      const defaultUsername =
+        normalizeHandleKey(firebaseUser.email?.split('@')[0] || fallbackName) ||
+        `dnx_${firebaseUser.uid.slice(0, 6).toLowerCase()}`;
+      const safePhoto =
+        firebaseUser.photoURL && firebaseUser.photoURL.length <= 500
+          ? firebaseUser.photoURL
+          : ASSETS.defaultAvatar;
+
+      const batch = writeBatch(db);
+      let hasWrites = false;
+      let resolvedProfile = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
+      let initialBalance = 0;
+
+      if (!resolvedProfile) {
+        resolvedProfile = {
           uid: firebaseUser.uid,
-          displayName: clampStr(fallbackName, 80) || 'Arena Player',
+          displayName: fallbackName,
+          username: defaultUsername,
           ign: '',
           ffUid: '',
           photoURL: safePhoto,
@@ -306,6 +483,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalWins: 0,
           totalEarnings: 0,
           isBanned: false,
+        };
+        batch.set(userRef, {
+          ...resolvedProfile,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -315,12 +495,91 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           phone: '',
           updatedAt: serverTimestamp(),
         });
-        await batch.commit();
-      } else if (typeof snap.data().walletBalance !== 'number') {
-        await updateDoc(userRef, {
-          walletBalance: 0,
+        hasWrites = true;
+      } else {
+        initialBalance =
+          typeof resolvedProfile.walletBalance === 'number' ? resolvedProfile.walletBalance : 0;
+        if (typeof resolvedProfile.walletBalance !== 'number') {
+          batch.update(userRef, {
+            walletBalance: 0,
+            updatedAt: serverTimestamp(),
+          });
+          hasWrites = true;
+        }
+      }
+
+      if (!walletSnap.exists()) {
+        batch.set(walletRef, {
+          userId: firebaseUser.uid,
+          currency: 'DNex Coins',
+          balance: initialBalance,
+          totalCreditsReceived: initialBalance,
+          totalCreditsSpent: 0,
+          status: 'Active',
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        hasWrites = true;
+      } else {
+        const wData = walletSnap.data() as WalletAccount;
+        if (typeof wData.balance === 'number' && wData.balance !== initialBalance && userSnap.exists()) {
+          batch.update(userRef, {
+            walletBalance: wData.balance,
+            updatedAt: serverTimestamp(),
+          });
+          hasWrites = true;
+        }
+      }
+
+      const activeUsername = clampStr(
+        resolvedProfile.username || resolvedProfile.ign || defaultUsername,
+        40,
+      ) || defaultUsername;
+
+      if (!dirSnap.exists()) {
+        batch.set(dirRef, {
+          uid: firebaseUser.uid,
+          username: activeUsername,
+          ign: clampStr(resolvedProfile.ign || '', 40),
+          displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
+          photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
+          isBanned: Boolean(resolvedProfile.isBanned),
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      }
+
+      if (hasWrites) {
+        await batch.commit();
+      }
+
+      // Register normalized lookup handle(s) outside critical batch if unclaimed
+      const handles = Array.from(
+        new Set(
+          [
+            normalizeHandleKey(activeUsername),
+            normalizeHandleKey(resolvedProfile.ign || ''),
+          ].filter((h) => h.length >= 2),
+        ),
+      );
+      for (const handleKey of handles) {
+        try {
+          const handleRef = doc(db, 'usernames', handleKey);
+          const hSnap = await getDoc(handleRef);
+          if (!hSnap.exists() || hSnap.data()?.uid === firebaseUser.uid) {
+            await setDoc(handleRef, {
+              handleKey,
+              uid: firebaseUser.uid,
+              username: activeUsername,
+              ign: clampStr(resolvedProfile.ign || '', 40),
+              displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
+              photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Ignore handle collision cleanly
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
@@ -346,23 +605,35 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         setIsAdminDoc(false);
         setUserProfile(null);
+        setWalletAccount(null);
         setUserContact(null);
         setNotificationPref(null);
         setMatchReminders([]);
         setWalletTransactions([]);
+        setLedgerTransactions([]);
+        setPaymentSessions([]);
+        setWithdrawalRequests([]);
+        setWalletNotifications([]);
         setAdminWalletLogs([]);
+        setAdminAuditLogs([]);
+        setSecurityEvents([]);
+        setAllWallets([]);
+        setAllLedgerTransactions([]);
+        setAllPaymentSessions([]);
+        setAllWithdrawalRequests([]);
         setMyRegistrations([]);
         setRoomCredentialsByTournament({});
         setAllRegistrations([]);
         setAllUsers([]);
         triggeredRemindersRef.current.clear();
+        knownIdempotencyKeysRef.current.clear();
       }
       setAuthReady(true);
     });
     return () => unsub();
   }, [ensureUserDoc]);
 
-  // Live listener on current user's /admins/{uid} record so newly granted admin access applies immediately
+  // Live listener on current user's /admins/{uid} record
   useEffect(() => {
     if (!authReady || !user) {
       setIsAdminDoc(false);
@@ -419,22 +690,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     };
 
-    const getAnnCreatedMs = (ts: unknown): number => {
-      if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
-      if (ts && typeof ts === 'object') {
-        const obj = ts as { toMillis?: () => number; seconds?: number };
-        if (typeof obj.toMillis === 'function') {
-          try {
-            return obj.toMillis();
-          } catch {
-            return 0;
-          }
-        }
-        if (typeof obj.seconds === 'number') return obj.seconds * 1000;
-      }
-      return 0;
-    };
-
     const qAnn = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(40));
     const unsubA = onSnapshot(
       qAnn,
@@ -450,7 +705,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           const latest = list[0];
           if (latest && !dismissed.has(latest.id)) {
-            const ageMs = Date.now() - getAnnCreatedMs(latest.createdAt);
+            const ageMs = Date.now() - getTsMillis(latest.createdAt);
             if (ageMs >= 0 && ageMs <= 15 * 60 * 1000) {
               setActiveBroadcastAlert(latest);
             }
@@ -498,6 +753,14 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`),
     );
 
+    const unsubWallet = onSnapshot(
+      doc(db, 'wallets', user.uid),
+      (snap) => {
+        setWalletAccount(snap.exists() ? (snap.data() as WalletAccount) : null);
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `wallets/${user.uid}`),
+    );
+
     const unsubContact = onSnapshot(
       doc(db, 'users', user.uid, 'private', 'contact'),
       (snap) => {
@@ -520,6 +783,16 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMatchReminders(snap.docs.map((d) => ({ ...(d.data() as MatchReminder), id: d.id })));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/reminders`),
+    );
+
+    const unsubNotifs = onSnapshot(
+      query(collection(db, 'users', user.uid, 'notifications'), orderBy('createdAt', 'desc'), limit(40)),
+      (snap) => {
+        setWalletNotifications(
+          snap.docs.map((d) => ({ ...(d.data() as UserWalletNotification), id: d.id })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/notifications`),
     );
 
     const qMyReg = query(collection(db, 'registrations'), where('userId', '==', user.uid));
@@ -545,13 +818,60 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/walletTransactions`),
     );
 
+    const qLedger = query(collection(db, 'transactions'), where('userId', '==', user.uid), limit(150));
+    const unsubLedger = onSnapshot(
+      qLedger,
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as LedgerTransaction), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setLedgerTransactions(rows);
+        for (const row of rows) {
+          if (row.idempotencyKey) {
+            knownIdempotencyKeysRef.current.add(row.idempotencyKey);
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions'),
+    );
+
+    const qSessions = query(collection(db, 'payment_sessions'), where('userId', '==', user.uid), limit(40));
+    const unsubSessions = onSnapshot(
+      qSessions,
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as PaymentSession), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setPaymentSessions(rows);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'payment_sessions'),
+    );
+
+    const qWithdrawals = query(
+      collection(db, 'withdrawal_requests'),
+      where('userId', '==', user.uid),
+      limit(40),
+    );
+    const unsubWithdrawals = onSnapshot(
+      qWithdrawals,
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as WithdrawalRequest), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setWithdrawalRequests(rows);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawal_requests'),
+    );
+
     return () => {
       unsubProf();
+      unsubWallet();
       unsubContact();
       unsubPref();
       unsubReminders();
+      unsubNotifs();
       unsubReg();
       unsubTx();
+      unsubLedger();
+      unsubSessions();
+      unsubWithdrawals();
     };
   }, [authReady, user]);
 
@@ -594,7 +914,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ),
     );
 
-    // Clear credentials for any match that was hidden by admin
     setRoomCredentialsByTournament((prev) => {
       const next: Record<string, RoomCredential> = {};
       let changed = false;
@@ -627,7 +946,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
         },
         () => {
-          // Non-fatal if reveal timestamp or approval transitions concurrently
+          // Non-fatal
         },
       ),
     );
@@ -642,6 +961,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!authReady || !user || !isAdmin) {
       setAdminUids([]);
       setAdminWalletLogs([]);
+      setAdminAuditLogs([]);
+      setSecurityEvents([]);
+      setAllWallets([]);
+      setAllLedgerTransactions([]);
+      setAllPaymentSessions([]);
+      setAllWithdrawalRequests([]);
       return;
     }
 
@@ -661,12 +986,66 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.LIST, 'users'),
     );
 
+    const unsubAllWallets = onSnapshot(
+      query(collection(db, 'wallets'), orderBy('updatedAt', 'desc'), limit(200)),
+      (snap) => {
+        setAllWallets(snap.docs.map((d) => ({ ...(d.data() as WalletAccount), userId: d.id })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'wallets'),
+    );
+
+    const unsubAllTx = onSnapshot(
+      query(collection(db, 'transactions'), orderBy('createdAt', 'desc'), limit(250)),
+      (snap) => {
+        setAllLedgerTransactions(
+          snap.docs.map((d) => ({ ...(d.data() as LedgerTransaction), id: d.id })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'transactions'),
+    );
+
+    const unsubAllSessions = onSnapshot(
+      query(collection(db, 'payment_sessions'), orderBy('createdAt', 'desc'), limit(150)),
+      (snap) => {
+        setAllPaymentSessions(
+          snap.docs.map((d) => ({ ...(d.data() as PaymentSession), id: d.id })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'payment_sessions'),
+    );
+
+    const unsubAllWithdrawals = onSnapshot(
+      query(collection(db, 'withdrawal_requests'), orderBy('createdAt', 'desc'), limit(150)),
+      (snap) => {
+        setAllWithdrawalRequests(
+          snap.docs.map((d) => ({ ...(d.data() as WithdrawalRequest), id: d.id })),
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawal_requests'),
+    );
+
     const unsubAdminWalletLogs = onSnapshot(
       query(collection(db, 'adminWalletLogs'), orderBy('createdAt', 'desc'), limit(100)),
       (snap) => {
         setAdminWalletLogs(snap.docs.map((d) => ({ ...(d.data() as AdminWalletLog), id: d.id })));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'adminWalletLogs'),
+    );
+
+    const unsubAdminLogs = onSnapshot(
+      query(collection(db, 'admin_logs'), orderBy('createdAt', 'desc'), limit(150)),
+      (snap) => {
+        setAdminAuditLogs(snap.docs.map((d) => ({ ...(d.data() as AdminAuditLog), id: d.id })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'admin_logs'),
+    );
+
+    const unsubSecurityEvents = onSnapshot(
+      query(collection(db, 'security_events'), orderBy('createdAt', 'desc'), limit(150)),
+      (snap) => {
+        setSecurityEvents(snap.docs.map((d) => ({ ...(d.data() as SecurityEvent), id: d.id })));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'security_events'),
     );
 
     const unsubAdminsList = onSnapshot(
@@ -680,7 +1059,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       unsubAllReg();
       unsubAllUsers();
+      unsubAllWallets();
+      unsubAllTx();
+      unsubAllSessions();
+      unsubAllWithdrawals();
       unsubAdminWalletLogs();
+      unsubAdminLogs();
+      unsubSecurityEvents();
       unsubAdminsList();
     };
   }, [authReady, user, isAdmin]);
@@ -702,7 +1087,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const timeUntilStart = tournament.startTimestamp - now;
         const existingReminder = matchReminders.find((r) => r.tournamentId === tournament.id);
 
-        // If outside the 5-min window (more than 5 min left), ensure a Scheduled reminder exists
         if (timeUntilStart > REMINDER_LEAD_MS) {
           if (!existingReminder && !triggeredRemindersRef.current.has(`sched:${tournament.id}`)) {
             triggeredRemindersRef.current.add(`sched:${tournament.id}`);
@@ -727,7 +1111,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           continue;
         }
 
-        // Inside the 5-minute window before match start (0 < timeUntilStart <= 5 minutes)
         if (timeUntilStart > 0 && timeUntilStart <= REMINDER_LEAD_MS) {
           const alreadySent =
             existingReminder?.status === 'Sent' || existingReminder?.status === 'Dismissed';
@@ -800,7 +1183,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (r.status !== 'Sent') return false;
         const t = tournaments.find((item) => item.id === r.tournamentId);
         if (!t || t.status === 'Completed') return false;
-        // Keep visible up to 10 minutes past scheduled start or until dismissed
         return t.startTimestamp + 10 * 60 * 1000 > now;
       }) || null
     );
@@ -880,262 +1262,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [user],
   );
 
-  const seedStarterData = useCallback(async () => {
-    if (!user || !isAdmin) return;
-    const now = Date.now();
-    const hour = 3600 * 1000;
-    const batch = writeBatch(db);
-
-    const starterTournaments: Array<Omit<Tournament, 'createdAt' | 'updatedAt'>> = [
-      {
-        id: 'dnx_squad_championship',
-        title: 'DEENEX Bermuda Pro League',
-        mode: 'SQUAD',
-        mapName: 'Bermuda Remastered',
-        bannerUrl: ASSETS.heroFeatured,
-        matchDate: 'Tonight',
-        matchTime: '21:00 IST',
-        startTimestamp: now + 2 * hour,
-        entryFee: 50,
-        prizePool: 15000,
-        perKill: 25,
-        totalSlots: 48,
-        registeredCount: 34,
-        status: 'Live',
-        featured: true,
-        instructions:
-          'Join the custom room 10 minutes before match start. Squad captains must ensure all registered UIDs match the lobby slots. Emulators and third-party scripts are strictly prohibited.',
-        rules:
-          '1. Strictly mobile devices only; emulator players face instant disqualification.\n2. Teaming with rival squads results in permanent account ban.\n3. Booyah awards 12 placement points; each elimination grants 1 point.\n4. Screenshot your final standings in case of tie-breaker review.',
-        createdBy: user.uid,
-      },
-      {
-        id: 'dnx_purgatory_duo',
-        title: 'Purgatory Nightfall Duo Cup',
-        mode: 'DUO',
-        mapName: 'Purgatory',
-        bannerUrl: ASSETS.bannerDuo,
-        matchDate: 'Tomorrow',
-        matchTime: '19:30 IST',
-        startTimestamp: now + 20 * hour,
-        entryFee: 30,
-        prizePool: 6000,
-        perKill: 15,
-        totalSlots: 24,
-        registeredCount: 15,
-        status: 'Upcoming',
-        featured: false,
-        instructions:
-          'Custom Room ID and Password unlock automatically in Match Lobby once an admin approves your Duo registration.',
-        rules:
-          '1. Both Duo teammates must use the exact Free Fire UIDs submitted during registration.\n2. Character skills are enabled; gun attributes are set to balanced tournament preset.\n3. Late entries after room lock will not be refunded.',
-        createdBy: user.uid,
-      },
-      {
-        id: 'dnx_kalahari_solo',
-        title: 'Kalahari Lone Wolf Showdown',
-        mode: 'SOLO',
-        mapName: 'Kalahari',
-        bannerUrl: ASSETS.bannerSolo,
-        matchDate: 'Nov 28, 2026',
-        matchTime: '20:00 IST',
-        startTimestamp: now + 48 * hour,
-        entryFee: 0,
-        prizePool: 3500,
-        perKill: 10,
-        totalSlots: 48,
-        registeredCount: 28,
-        status: 'Upcoming',
-        featured: false,
-        instructions:
-          'Free-entry community qualifier. Top 3 Solo finishers earn Virtual Coin rewards and leaderboard points.',
-        rules:
-          '1. Solo queue only — cross-teaming results in zero points and immediate kick.\n2. Minimum account level 30 required to maintain competitive integrity.',
-        createdBy: user.uid,
-      },
-      {
-        id: 'dnx_bermuda_clash_s4',
-        title: 'DEENEX Apex Squad Series S4',
-        mode: 'SQUAD',
-        mapName: 'Bermuda',
-        bannerUrl: ASSETS.bannerSquad,
-        matchDate: 'Nov 22, 2026',
-        matchTime: '21:00 IST',
-        startTimestamp: now - 72 * hour,
-        entryFee: 100,
-        prizePool: 25000,
-        perKill: 30,
-        totalSlots: 48,
-        registeredCount: 48,
-        status: 'Completed',
-        featured: false,
-        instructions: 'Season 4 Championship Finale — Completed.',
-        rules: 'Standard DEENEX competitive squad ruleset.',
-        createdBy: user.uid,
-      },
-    ];
-
-    for (const t of starterTournaments) {
-      const tRef = doc(db, 'tournaments', t.id);
-      const tSnap = await getDoc(tRef);
-      if (!tSnap.exists()) {
-        batch.set(tRef, {
-          ...t,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-
-    const credRef = doc(db, 'tournaments', 'dnx_squad_championship', 'roomCredentials', 'secret');
-    const credSnap = await getDoc(credRef);
-    if (!credSnap.exists()) {
-      batch.set(credRef, {
-        tournamentId: 'dnx_squad_championship',
-        roomId: '88429104',
-        roomPassword: 'DNX99',
-        updatedBy: user.uid,
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const ann1Ref = doc(db, 'announcements', 'ann_s5_launch');
-    if (!(await getDoc(ann1Ref)).exists()) {
-      batch.set(ann1Ref, {
-        id: 'ann_s5_launch',
-        title: 'Season 5 Custom Rooms Open Early',
-        message:
-          'Approved captains can view Room IDs & Passwords 15 minutes before start time inside the Match Lobby tab. Verify your squad UIDs before entering.',
-        tournamentId: 'dnx_squad_championship',
-        tournamentTitle: 'DEENEX Bermuda Pro League',
-        priority: 'Urgent',
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    const ann2Ref = doc(db, 'announcements', 'ann_fairplay');
-    if (!(await getDoc(ann2Ref)).exists()) {
-      batch.set(ann2Ref, {
-        id: 'ann_fairplay',
-        title: 'Zero-Tolerance Fair Play Check',
-        message:
-          'All prize payouts are verified against official match replay logs within 24 hours of match completion.',
-        tournamentId: 'global',
-        tournamentTitle: 'All Tournaments',
-        priority: 'Normal',
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    try {
-      await batch.commit();
-      showToast('Starter tournaments, results, and announcements initialized.', 'success');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'tournaments');
-    }
-  }, [user, isAdmin, showToast]);
-
-  // One-time pre-reset cleanup & removal of legacy fake/pending seeded result
-  const cleanedPreResetRef = useRef(false);
-  const cleanedFakeResultRef = useRef(false);
-
-  useEffect(() => {
-    if (!authReady || dataLoading || !user || !isAdmin || cleanedPreResetRef.current) return;
-    if (tournaments.length === 0) {
-      cleanedPreResetRef.current = true;
-      return;
-    }
-
-    const PRE_RESET_CUTOFF_MS = 1795774320000;
-    const extractCreatedMs = (ts: unknown): number | null => {
-      if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
-      if (ts && typeof ts === 'object') {
-        const obj = ts as { toMillis?: () => number; seconds?: number };
-        if (typeof obj.toMillis === 'function') {
-          try {
-            return obj.toMillis();
-          } catch {
-            return null;
-          }
-        }
-        if (typeof obj.seconds === 'number') return obj.seconds * 1000;
-      }
-      return null;
-    };
-
-    const toDelete = tournaments.filter((t) => {
-      const createdMs = extractCreatedMs(t.createdAt);
-      return createdMs !== null && createdMs < PRE_RESET_CUTOFF_MS;
-    });
-
-    cleanedPreResetRef.current = true;
-    if (toDelete.length === 0) return;
-
-    const batch = writeBatch(db);
-    for (const t of toDelete) {
-      batch.delete(doc(db, 'tournaments', t.id));
-    }
-    void batch.commit().then(() => {
-      showToast(
-        `Removed ${toDelete.length} previous tournament${toDelete.length > 1 ? 's' : ''}. You can add your own tournaments now.`,
-        'info',
-      );
-    }).catch(() => {
-      cleanedPreResetRef.current = false;
-    });
-  }, [authReady, dataLoading, user, isAdmin, tournaments, showToast]);
-
-  // Remove any legacy fake placeholder result (no linked userId + pending payout)
-  useEffect(() => {
-    if (!authReady || !user || !isAdmin || cleanedFakeResultRef.current || results.length === 0) return;
-    const fakeResults = results.filter(
-      (r) =>
-        !r.firstPlace?.userId &&
-        !r.secondPlace?.userId &&
-        !r.thirdPlace?.userId &&
-        (r.firstPlace?.payoutStatus === 'Pending' ||
-          r.secondPlace?.payoutStatus === 'Pending' ||
-          r.thirdPlace?.payoutStatus === 'Pending' ||
-          r.id === 'res_dnx_bermuda_clash_s4'),
-    );
-    cleanedFakeResultRef.current = true;
-    if (fakeResults.length === 0) return;
-
-    const batch = writeBatch(db);
-    for (const fake of fakeResults) {
-      batch.delete(doc(db, 'results', fake.id));
-    }
-    void batch.commit().catch(() => {
-      cleanedFakeResultRef.current = false;
-    });
-  }, [authReady, user, isAdmin, results]);
-
-  // Automatically remove legacy Rejected registrations and auto-approve any legacy Pending registrations
-  useEffect(() => {
-    if (!authReady || !user || !isAdmin || allRegistrations.length === 0) return;
-    const rejected = allRegistrations.filter((r) => r.status === 'Rejected');
-    const pending = allRegistrations.filter((r) => r.status === 'Pending');
-    if (rejected.length === 0 && pending.length === 0) return;
-
-    const batch = writeBatch(db);
-    for (const reg of rejected) {
-      const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
-      batch.delete(doc(db, 'registrations', docId));
-    }
-    for (const reg of pending) {
-      const docId = reg.id || `${reg.tournamentId}_${reg.userId}`;
-      batch.update(doc(db, 'registrations', docId), {
-        status: 'Approved',
-        updatedAt: serverTimestamp(),
-      });
-    }
-    void batch.commit().catch(() => {
-      // Ignore transient batch cleanup error
-    });
-  }, [authReady, user, isAdmin, allRegistrations]);
-
   // Automatically grant Admin Panel access to Deeplayz_MC when primary admin / existing admin is online
   const grantedAdminDeeplayzRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -1166,7 +1292,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             targetEmail = clampStr(maybeEmail, 160);
           }
         } catch {
-          // Use fallback email string cleanly
+          // Fallback
         }
 
         await setDoc(adminRef, {
@@ -1202,11 +1328,1109 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     showToast('Signed out cleanly.', 'info');
   }, [showToast]);
 
-  const walletBalance = useMemo(
-    () => (typeof userProfile?.walletBalance === 'number' ? userProfile.walletBalance : 0),
-    [userProfile],
+  const walletBalance = useMemo(() => {
+    if (walletAccount && typeof walletAccount.balance === 'number') return walletAccount.balance;
+    return typeof userProfile?.walletBalance === 'number' ? userProfile.walletBalance : 0;
+  }, [walletAccount, userProfile]);
+
+  const currentUserDisplayName = useMemo(
+    () =>
+      clampStr(
+        userProfile?.ign || userProfile?.displayName || user?.displayName || 'Arena Player',
+        80,
+      ) || 'Arena Player',
+    [userProfile, user],
   );
 
+  // =========================================================================
+  // MODULE 2: DEMO QR PAYMENT SESSIONS (NON-PAYABLE DEMO ONLY)
+  // =========================================================================
+  const createDemoPaymentSession = useCallback(
+    async (amount: number): Promise<PaymentSession> => {
+      if (!user) throw new Error('Please sign in first.');
+      if (userProfile?.isBanned) {
+        throw new Error('Your account is currently suspended.');
+      }
+      if (walletAccount?.status === 'Frozen') {
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: 'UnauthorizedAccess',
+          severity: 'High',
+          reason: 'Demo QR session attempted while wallet is Frozen.',
+          amountAttempted: Number(amount) || 0,
+        });
+        throw new Error('Your DNex Coins wallet is frozen by an administrator.');
+      }
+
+      const amtCheck = validateCoinAmount(amount, MAX_SESSION_COINS);
+      if (!amtCheck.ok) {
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: Number(amount) < 0 ? 'NegativeBalanceAttempt' : 'InvalidAmount',
+          severity: 'Medium',
+          reason: amtCheck.reason || 'Invalid demo credit amount.',
+          amountAttempted: Number(amount) || 0,
+        });
+        throw new Error(amtCheck.reason || 'Enter a valid whole number of DNex Coins.');
+      }
+
+      const now = Date.now();
+      recentSessionCreatesRef.current = recentSessionCreatesRef.current.filter(
+        (ts) => now - ts < 20000,
+      );
+      if (recentSessionCreatesRef.current.length >= 5) {
+        const msg = 'Too many demo QR requests in a short window. Please wait a few seconds.';
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: 'RepeatedSessionSpam',
+          severity: 'Medium',
+          reason: msg,
+          amountAttempted: amtCheck.value,
+        });
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'security_warning',
+          title: 'Rate Limit Protection',
+          message: msg,
+        });
+        throw new Error(msg);
+      }
+      recentSessionCreatesRef.current.push(now);
+
+      // Mark any prior active sessions expired so reload always supersedes old QR codes
+      const batch = writeBatch(db);
+      for (const prev of paymentSessions) {
+        if (prev.status === 'Active' || prev.status === 'PendingVerification') {
+          batch.update(doc(db, 'payment_sessions', prev.id), {
+            status: 'Expired',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      const sessionId = generateTxGroupId('SESDOC');
+      const sessionCode = generateSessionCode();
+      const transactionId = generateTxGroupId('DNXADD');
+      const expiresAtMs = now + DEMO_QR_DURATION_SECONDS * 1000;
+      const qrPayload = buildDemoQrPayload({
+        sessionCode,
+        transactionId,
+        userId: user.uid,
+        amount: amtCheck.value,
+        expiresAtMs,
+      });
+
+      const sessionDoc: PaymentSession = {
+        id: sessionId,
+        sessionCode,
+        transactionId,
+        userId: user.uid,
+        userName: currentUserDisplayName,
+        amount: amtCheck.value,
+        qrPayload,
+        status: 'Active',
+        expiresAtMs,
+        durationSeconds: DEMO_QR_DURATION_SECONDS,
+        confirmedBy: '',
+      };
+
+      batch.set(doc(db, 'payment_sessions', sessionId), {
+        ...sessionDoc,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+        return sessionDoc;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `payment_sessions/${sessionId}`);
+      }
+    },
+    [
+      user,
+      userProfile,
+      walletAccount,
+      currentUserDisplayName,
+      paymentSessions,
+      recordSecurityEvent,
+      pushUserNotification,
+    ],
+  );
+
+  const submitDemoSessionForVerification = useCallback(
+    async (sessionId: string) => {
+      if (!user) throw new Error('Please sign in first.');
+      const sessRef = doc(db, 'payment_sessions', sessionId);
+      const snap = await getDoc(sessRef);
+      if (!snap.exists()) throw new Error('Demo payment session not found.');
+      const sess = snap.data() as PaymentSession;
+      if (sess.userId !== user.uid) throw new Error('Unauthorized session access.');
+
+      if (sess.status === 'Expired' || Date.now() > sess.expiresAtMs) {
+        if (sess.status !== 'Expired') {
+          await updateDoc(sessRef, { status: 'Expired', updatedAt: serverTimestamp() }).catch(
+            () => undefined,
+          );
+        }
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: 'ExpiredSession',
+          severity: 'Medium',
+          reason: `Attempted verification on expired demo session ${sess.sessionCode}.`,
+          referenceId: sess.id,
+          amountAttempted: sess.amount,
+        });
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'qr_expired',
+          title: 'Demo QR Session Expired',
+          message: `Session ${sess.sessionCode} expired before verification. Generate a fresh Demo QR to try again.`,
+          referenceId: sess.id,
+        });
+        throw new Error('Session Expired — Try Again');
+      }
+
+      if (sess.status !== 'Active') {
+        throw new Error(`Session is already ${sess.status}.`);
+      }
+
+      await updateDoc(sessRef, {
+        status: 'PendingVerification',
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        `Session ${sess.sessionCode} queued for admin demo verification (no coins added yet).`,
+        'info',
+      );
+    },
+    [user, currentUserDisplayName, recordSecurityEvent, pushUserNotification, showToast],
+  );
+
+  const expirePaymentSession = useCallback(
+    async (sessionId: string, notifyUser = true) => {
+      if (!user) return;
+      const target = paymentSessions.find((s) => s.id === sessionId);
+      if (!target || target.status === 'Expired' || target.status === 'Confirmed') return;
+      try {
+        await updateDoc(doc(db, 'payment_sessions', sessionId), {
+          status: 'Expired',
+          updatedAt: serverTimestamp(),
+        });
+        if (notifyUser) {
+          await pushUserNotification({
+            targetUserId: user.uid,
+            category: 'qr_expired',
+            title: 'Demo QR Session Expired',
+            message: `Demo QR session ${target.sessionCode} (${target.amount.toLocaleString()} DNex Coins) timed out after 2:00.`,
+            referenceId: sessionId,
+          });
+        }
+      } catch {
+        // Ignore transient expiry race
+      }
+    },
+    [user, paymentSessions, pushUserNotification],
+  );
+
+  const adminConfirmDemoSession = useCallback(
+    async (sessionId: string, note = 'Verified demo QR credit by Admin') => {
+      if (!user || !isAdmin) throw new Error('Server-verified admin access required.');
+      const sessRef = doc(db, 'payment_sessions', sessionId);
+      const adminName = currentUserDisplayName;
+
+      try {
+        let creditedUserId = '';
+        let creditedAmount = 0;
+
+        await runTransaction(db, async (tx) => {
+          const sessSnap = await tx.get(sessRef);
+          if (!sessSnap.exists()) throw new Error('Payment session not found.');
+          const sess = sessSnap.data() as PaymentSession;
+
+          const decision = canConfirmDemoSession(sess, Date.now());
+          if (!decision.ok) {
+            throw new Error(decision.reason || 'Session cannot be confirmed.');
+          }
+
+          const walletRef = doc(db, 'wallets', sess.userId);
+          const playerRef = doc(db, 'users', sess.userId);
+          const ledgerRef = doc(db, 'transactions', sess.transactionId);
+
+          const [walletSnap, playerSnap, ledgerSnap] = await Promise.all([
+            tx.get(walletRef),
+            tx.get(playerRef),
+            tx.get(ledgerRef),
+          ]);
+
+          if (ledgerSnap.exists()) {
+            throw new Error('Double credit blocked: transaction ID already exists.');
+          }
+          if (!playerSnap.exists()) throw new Error('Target player profile not found.');
+
+          const playerData = playerSnap.data() as UserProfile;
+          const prevBal = walletSnap.exists()
+            ? (walletSnap.data() as WalletAccount).balance
+            : typeof playerData.walletBalance === 'number'
+              ? playerData.walletBalance
+              : 0;
+          const prevReceived = walletSnap.exists()
+            ? (walletSnap.data() as WalletAccount).totalCreditsReceived
+            : prevBal;
+          const prevSpent = walletSnap.exists()
+            ? (walletSnap.data() as WalletAccount).totalCreditsSpent
+            : 0;
+          const walletStatus: WalletStatus = walletSnap.exists()
+            ? (walletSnap.data() as WalletAccount).status
+            : 'Active';
+
+          if (walletStatus === 'Frozen') {
+            throw new Error('Cannot credit a Frozen wallet.');
+          }
+
+          const nextBal = prevBal + sess.amount;
+          const cleanNote = clampStr(note, 200) || 'Admin simulated QR credit confirmed';
+
+          tx.update(sessRef, {
+            status: 'Confirmed',
+            confirmedBy: user.uid,
+            confirmedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          if (walletSnap.exists()) {
+            tx.update(walletRef, {
+              balance: nextBal,
+              totalCreditsReceived: prevReceived + sess.amount,
+              lastTxId: sess.transactionId,
+              lastTxAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(walletRef, {
+              userId: sess.userId,
+              currency: 'DNex Coins',
+              balance: nextBal,
+              totalCreditsReceived: prevReceived + sess.amount,
+              totalCreditsSpent: prevSpent,
+              status: 'Active',
+              lastTxId: sess.transactionId,
+              lastTxAt: serverTimestamp(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          tx.update(playerRef, {
+            walletBalance: nextBal,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(ledgerRef, {
+            id: sess.transactionId,
+            txGroupId: sess.transactionId,
+            idempotencyKey: sess.id,
+            userId: sess.userId,
+            userName: clampStr(sess.userName, 80) || 'Player',
+            counterpartyId: user.uid,
+            counterpartyName: adminName,
+            type: 'DemoCredit',
+            direction: 'credit',
+            amount: sess.amount,
+            balanceBefore: prevBal,
+            balanceAfter: nextBal,
+            status: 'Completed',
+            description: clampStr(`Demo QR Credit (${sess.sessionCode}) · ${cleanNote}`, 200),
+            sessionId: sess.id,
+            referenceId: sess.id,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(doc(db, 'users', sess.userId, 'walletTransactions', sess.transactionId), {
+            id: sess.transactionId,
+            userId: sess.userId,
+            type: 'DemoCredit',
+            amount: sess.amount,
+            balanceAfter: nextBal,
+            title: clampStr(`Demo QR Credit (${sess.sessionCode})`, 120),
+            referenceId: sess.id,
+            createdAt: serverTimestamp(),
+          });
+
+          const auditId = generateTxGroupId('AUD');
+          tx.set(doc(db, 'admin_logs', auditId), {
+            id: auditId,
+            adminUid: user.uid,
+            adminName,
+            targetUserId: sess.userId,
+            targetUserName: clampStr(sess.userName, 80) || 'Player',
+            action: 'ConfirmDemoSession',
+            category: 'DemoCredit',
+            amount: sess.amount,
+            balanceBefore: prevBal,
+            balanceAfter: nextBal,
+            referenceId: sess.id,
+            note: cleanNote,
+            createdAt: serverTimestamp(),
+          });
+
+          creditedUserId = sess.userId;
+          creditedAmount = sess.amount;
+        });
+
+        if (creditedUserId) {
+          await pushUserNotification({
+            targetUserId: creditedUserId,
+            category: 'demo_credit_added',
+            title: 'Demo DNex Coins Added',
+            message: `+${creditedAmount.toLocaleString()} DNex Coins (demo only) confirmed and credited to your wallet.`,
+            referenceId: sessionId,
+          });
+        }
+        showToast(`Confirmed +${creditedAmount.toLocaleString()} demo DNex Coins.`, 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to confirm demo session.';
+        if (msg.includes('Session Expired') || msg.includes('Double credit')) {
+          await recordSecurityEvent({
+            userId: user.uid,
+            userName: adminName,
+            eventType: msg.includes('Expired') ? 'ExpiredSession' : 'DuplicateTransaction',
+            severity: 'High',
+            reason: msg,
+            referenceId: sessionId,
+          });
+        }
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `payment_sessions/${sessionId}`);
+      }
+    },
+    [user, isAdmin, currentUserDisplayName, pushUserNotification, recordSecurityEvent, showToast],
+  );
+
+  const adminRejectDemoSession = useCallback(
+    async (sessionId: string, note = 'Rejected by administrator') => {
+      if (!user || !isAdmin) throw new Error('Server-verified admin access required.');
+      const sessRef = doc(db, 'payment_sessions', sessionId);
+      const snap = await getDoc(sessRef);
+      if (!snap.exists()) throw new Error('Payment session not found.');
+      const sess = snap.data() as PaymentSession;
+      if (sess.status !== 'Active' && sess.status !== 'PendingVerification') {
+        throw new Error(`Cannot reject session with status "${sess.status}".`);
+      }
+
+      const batch = writeBatch(db);
+      batch.update(sessRef, {
+        status: 'Rejected',
+        confirmedBy: user.uid,
+        confirmedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      const auditId = generateTxGroupId('AUD');
+      batch.set(doc(db, 'admin_logs', auditId), {
+        id: auditId,
+        adminUid: user.uid,
+        adminName: currentUserDisplayName,
+        targetUserId: sess.userId,
+        targetUserName: clampStr(sess.userName, 80) || 'Player',
+        action: 'RejectDemoSession',
+        category: 'DemoCredit',
+        amount: sess.amount,
+        balanceBefore: 0,
+        balanceAfter: 0,
+        referenceId: sess.id,
+        note: clampStr(note, 200),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      await pushUserNotification({
+        targetUserId: sess.userId,
+        category: 'security_warning',
+        title: 'Demo Credit Request Rejected',
+        message: `Demo session ${sess.sessionCode} was rejected (${clampStr(note, 120)}).`,
+        referenceId: sessionId,
+      });
+      showToast(`Demo session ${sess.sessionCode} rejected.`, 'info');
+    },
+    [user, isAdmin, currentUserDisplayName, pushUserNotification, showToast],
+  );
+
+  // =========================================================================
+  // MODULE 3: PAY DNEX COINS (ATOMIC INTERNAL P2P TRANSFERS)
+  // =========================================================================
+  const lookupPaymentRecipient = useCallback(
+    async (queryText: string): Promise<PlayerDirectoryEntry | null> => {
+      const trimmed = (queryText || '').trim();
+      if (!trimmed) return null;
+
+      // 1. Check direct UID lookup first if format looks like UID or any ID
+      const handleKey = normalizeHandleKey(trimmed);
+      if (handleKey.length >= 2) {
+        try {
+          const handleSnap = await getDoc(doc(db, 'usernames', handleKey));
+          if (handleSnap.exists()) {
+            const hData = handleSnap.data() as { uid: string };
+            if (hData.uid) {
+              const dirSnap = await getDoc(doc(db, 'player_directory', hData.uid));
+              if (dirSnap.exists()) {
+                return dirSnap.data() as PlayerDirectoryEntry;
+              }
+            }
+          }
+        } catch {
+          // Continue to UID lookup
+        }
+      }
+
+      if (/^[a-zA-Z0-9_-]{3,128}$/.test(trimmed)) {
+        try {
+          const dirSnap = await getDoc(doc(db, 'player_directory', trimmed));
+          if (dirSnap.exists()) {
+            return dirSnap.data() as PlayerDirectoryEntry;
+          }
+        } catch {
+          return null;
+        }
+      }
+
+      return null;
+    },
+    [],
+  );
+
+  const sendDnexCoins = useCallback(
+    async (payload: {
+      recipientUid: string;
+      amount: number;
+      description?: string;
+      idempotencyKey?: string;
+    }): Promise<string> => {
+      if (!user) throw new Error('Please sign in first.');
+      const idempKey = clampStr(payload.idempotencyKey || generateTxGroupId('IDEMP'), 128);
+
+      if (inFlightTxRef.current.has(idempKey) || knownIdempotencyKeysRef.current.has(idempKey)) {
+        const dupMsg = 'Duplicate transaction blocked by idempotency protection.';
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: 'DuplicateTransaction',
+          severity: 'High',
+          reason: dupMsg,
+          referenceId: idempKey,
+          amountAttempted: Number(payload.amount) || 0,
+        });
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'payment_failed',
+          title: 'Duplicate Payment Blocked',
+          message: dupMsg,
+          referenceId: idempKey,
+        });
+        throw new Error(dupMsg);
+      }
+
+      inFlightTxRef.current.add(idempKey);
+      const txGroupId = generateTxGroupId('DNXPAY');
+
+      try {
+        const senderWalletRef = doc(db, 'wallets', user.uid);
+        const recipientWalletRef = doc(db, 'wallets', payload.recipientUid);
+        const senderUserRef = doc(db, 'users', user.uid);
+        const recipientDirRef = doc(db, 'player_directory', payload.recipientUid);
+
+        let senderAfterBal = 0;
+        let recipientName = 'Player';
+
+        await runTransaction(db, async (tx) => {
+          const [senderWalletSnap, senderUserSnap, recipientDirSnap] = await Promise.all([
+            tx.get(senderWalletRef),
+            tx.get(senderUserRef),
+            tx.get(recipientDirRef),
+          ]);
+
+          if (!senderWalletSnap.exists() || !senderUserSnap.exists()) {
+            throw new Error('Your DNex Coins wallet is not initialized yet.');
+          }
+          if (!recipientDirSnap.exists()) {
+            throw new Error('Recipient DeeNex account not found.');
+          }
+
+          const sWallet = senderWalletSnap.data() as WalletAccount;
+          const sUser = senderUserSnap.data() as UserProfile;
+          const rDir = recipientDirSnap.data() as PlayerDirectoryEntry;
+          recipientName = clampStr(rDir.ign || rDir.username || rDir.displayName, 80) || 'Player';
+
+          const decision = validateTransferOperation({
+            senderUid: user.uid,
+            recipientUid: payload.recipientUid,
+            senderStatus: sWallet.status,
+            recipientStatus: 'Active',
+            senderBanned: Boolean(sUser.isBanned),
+            recipientBanned: Boolean(rDir.isBanned),
+            senderBalance: sWallet.balance,
+            amount: payload.amount,
+            lastTxAtMs: getTsMillis(sWallet.lastTxAt),
+            nowMs: Date.now(),
+            knownIdempotencyKeys: knownIdempotencyKeysRef.current,
+            idempotencyKey: idempKey,
+          });
+
+          if (!decision.ok) {
+            throw Object.assign(new Error(decision.reason || 'Transfer blocked.'), {
+              securityEventType: decision.eventType || 'SuspiciousActivity',
+            });
+          }
+
+          const cleanAmt = Math.trunc(Number(payload.amount));
+          const oldBal = sWallet.balance;
+          const nextBal = oldBal - cleanAmt;
+          senderAfterBal = nextBal;
+
+          const cleanDesc =
+            clampStr(payload.description || '', 140) ||
+            `Internal transfer to ${recipientName}`;
+
+          tx.update(senderWalletRef, {
+            balance: nextBal,
+            totalCreditsSpent: (sWallet.totalCreditsSpent || 0) + cleanAmt,
+            lastTxId: txGroupId,
+            lastTxAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          // Blind atomic increment preserves recipient balance privacy while enforcing server-side rules
+          tx.update(recipientWalletRef, {
+            balance: increment(cleanAmt),
+            totalCreditsReceived: increment(cleanAmt),
+            lastTxId: txGroupId,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.update(senderUserRef, {
+            walletBalance: nextBal,
+            updatedAt: serverTimestamp(),
+          });
+
+          const outTxId = `${txGroupId}_OUT`;
+          const inTxId = `${txGroupId}_IN`;
+
+          tx.set(doc(db, 'transactions', outTxId), {
+            id: outTxId,
+            txGroupId,
+            idempotencyKey: idempKey,
+            userId: user.uid,
+            userName: currentUserDisplayName,
+            counterpartyId: payload.recipientUid,
+            counterpartyName: recipientName,
+            type: 'TransferSent',
+            direction: 'debit',
+            amount: cleanAmt,
+            balanceBefore: oldBal,
+            balanceAfter: nextBal,
+            status: 'Completed',
+            description: clampStr(`Sent to ${recipientName} · ${cleanDesc}`, 200),
+            sessionId: '',
+            referenceId: txGroupId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(doc(db, 'transactions', inTxId), {
+            id: inTxId,
+            txGroupId,
+            idempotencyKey: `${idempKey}_IN`,
+            userId: payload.recipientUid,
+            userName: recipientName,
+            counterpartyId: user.uid,
+            counterpartyName: currentUserDisplayName,
+            type: 'TransferReceived',
+            direction: 'credit',
+            amount: cleanAmt,
+            balanceBefore: 0,
+            balanceAfter: 0,
+            status: 'Completed',
+            description: clampStr(`Received from ${currentUserDisplayName} · ${cleanDesc}`, 200),
+            sessionId: '',
+            referenceId: txGroupId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const recNotifId = generateTxGroupId('NTF');
+          tx.set(doc(db, 'users', payload.recipientUid, 'notifications', recNotifId), {
+            id: recNotifId,
+            userId: payload.recipientUid,
+            category: 'payment_received',
+            title: 'DNex Coins Received',
+            message: `+${cleanAmt.toLocaleString()} DNex Coins received from ${currentUserDisplayName} (Ref ${txGroupId}).`,
+            referenceId: txGroupId,
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        knownIdempotencyKeysRef.current.add(idempKey);
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'payment_sent',
+          title: 'Internal Payment Successful',
+          message: `Sent ${Math.trunc(Number(payload.amount)).toLocaleString()} DNex Coins to ${recipientName}. Remaining balance: ${senderAfterBal.toLocaleString()} DNex Coins.`,
+          referenceId: txGroupId,
+        });
+        showToast(
+          `Paid ${Math.trunc(Number(payload.amount)).toLocaleString()} DNex Coins to ${recipientName}.`,
+          'success',
+        );
+        return txGroupId;
+      } catch (err) {
+        const typedErr = err as Error & { securityEventType?: SecurityEventType };
+        const msg = typedErr?.message || 'Payment failed.';
+        const evType: SecurityEventType =
+          typedErr?.securityEventType ||
+          (msg.includes('Insufficient')
+            ? 'NegativeBalanceAttempt'
+            : msg.includes('Rate limit')
+              ? 'RateLimitExceeded'
+              : 'SuspiciousActivity');
+
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: evType,
+          severity: evType === 'DuplicateTransaction' ? 'High' : 'Medium',
+          reason: msg,
+          referenceId: txGroupId,
+          amountAttempted: Number(payload.amount) || 0,
+        });
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'payment_failed',
+          title: 'Internal Payment Failed',
+          message: msg,
+          referenceId: txGroupId,
+        });
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `wallets/${user.uid}`);
+      } finally {
+        inFlightTxRef.current.delete(idempKey);
+      }
+    },
+    [user, currentUserDisplayName, pushUserNotification, recordSecurityEvent, showToast],
+  );
+
+  // =========================================================================
+  // MODULE 4: WITHDRAWAL REQUEST SIMULATOR (SIMULATION ONLY)
+  // =========================================================================
+  const submitWithdrawalSimulation = useCallback(
+    async (payload: {
+      amount: number;
+      testMobileNumber: string;
+      idempotencyKey?: string;
+    }): Promise<WithdrawalRequest> => {
+      if (!user) throw new Error('Please sign in first.');
+      const idempKey = clampStr(payload.idempotencyKey || generateTxGroupId('WDRIDEMP'), 128);
+      if (inFlightTxRef.current.has(idempKey) || knownIdempotencyKeysRef.current.has(idempKey)) {
+        throw new Error('Duplicate withdrawal simulation blocked.');
+      }
+
+      const cleanDigits = cleanTestMobileDigits(payload.testMobileNumber);
+      const decision = validateWithdrawalRequestOperation({
+        userId: user.uid,
+        walletStatus: walletAccount?.status || 'Active',
+        isBanned: Boolean(userProfile?.isBanned),
+        availableBalance: walletBalance,
+        amount: payload.amount,
+        testMobileNumber: cleanDigits,
+        knownIdempotencyKeys: knownIdempotencyKeysRef.current,
+        idempotencyKey: idempKey,
+      });
+
+      if (!decision.ok) {
+        await recordSecurityEvent({
+          userId: user.uid,
+          userName: currentUserDisplayName,
+          eventType: decision.eventType || 'InvalidAmount',
+          severity: 'Medium',
+          reason: decision.reason || 'Invalid withdrawal simulation request.',
+          amountAttempted: Number(payload.amount) || 0,
+        });
+        throw new Error(decision.reason || 'Invalid withdrawal simulation request.');
+      }
+
+      inFlightTxRef.current.add(idempKey);
+      const requestId = generateTxGroupId('WDRREQ');
+      const requestCode = generateWithdrawalCode();
+      const cleanAmt = Math.trunc(Number(payload.amount));
+
+      const newRequest: WithdrawalRequest = {
+        id: requestId,
+        requestCode,
+        userId: user.uid,
+        userName: currentUserDisplayName,
+        amount: cleanAmt,
+        testMobileNumber: cleanDigits,
+        status: 'Pending',
+        simulationNote: `TEST SIMULATION ONLY · No real money/UPI/bank payout (${cleanDigits})`,
+        reviewedBy: '',
+      };
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const wSnap = await tx.get(doc(db, 'wallets', user.uid));
+          if (!wSnap.exists()) throw new Error('Wallet not initialized yet.');
+          const wData = wSnap.data() as WalletAccount;
+          if (wData.status === 'Frozen') throw new Error('Wallet is frozen.');
+          if (wData.balance < cleanAmt) {
+            throw new Error(
+              `Insufficient DNex Coins (${wData.balance.toLocaleString()} available).`,
+            );
+          }
+
+          tx.set(doc(db, 'withdrawal_requests', requestId), {
+            ...newRequest,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(doc(db, 'transactions', requestId), {
+            id: requestId,
+            txGroupId: requestId,
+            idempotencyKey: idempKey,
+            userId: user.uid,
+            userName: currentUserDisplayName,
+            counterpartyId: 'SIMULATION',
+            counterpartyName: `TEST ${cleanDigits}`,
+            type: 'WithdrawalSim',
+            direction: 'debit',
+            amount: cleanAmt,
+            balanceBefore: wData.balance,
+            balanceAfter: wData.balance,
+            status: 'Pending',
+            description: clampStr(
+              `Demo Withdrawal Simulation ${requestCode} (TEST #${cleanDigits}) — Non-monetary`,
+              200,
+            ),
+            sessionId: '',
+            referenceId: requestId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        knownIdempotencyKeysRef.current.add(idempKey);
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'withdrawal_submitted',
+          title: 'Withdrawal Simulation Submitted',
+          message: `Demo request ${requestCode} for ${cleanAmt.toLocaleString()} DNex Coins (TEST ${cleanDigits}) is Pending admin review.`,
+          referenceId: requestId,
+        });
+        showToast(`Simulation request ${requestCode} submitted (Pending review).`, 'success');
+        return newRequest;
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `withdrawal_requests/${requestId}`);
+      } finally {
+        inFlightTxRef.current.delete(idempKey);
+      }
+    },
+    [
+      user,
+      userProfile,
+      walletAccount,
+      walletBalance,
+      currentUserDisplayName,
+      recordSecurityEvent,
+      pushUserNotification,
+      showToast,
+    ],
+  );
+
+  const cancelWithdrawalSimulation = useCallback(
+    async (requestId: string) => {
+      if (!user) throw new Error('Please sign in first.');
+      const reqRef = doc(db, 'withdrawal_requests', requestId);
+      const txRef = doc(db, 'transactions', requestId);
+      const batch = writeBatch(db);
+      batch.update(reqRef, {
+        status: 'Cancelled',
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(txRef, {
+        status: 'Cancelled',
+        updatedAt: serverTimestamp(),
+      });
+      try {
+        await batch.commit();
+        showToast('Withdrawal simulation cancelled.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `withdrawal_requests/${requestId}`);
+      }
+    },
+    [user, showToast],
+  );
+
+  const adminProcessWithdrawal = useCallback(
+    async (
+      requestId: string,
+      decision: 'Approved' | 'Rejected',
+      note?: string,
+    ) => {
+      if (!user || !isAdmin) throw new Error('Server-verified admin authorization required.');
+      const reqRef = doc(db, 'withdrawal_requests', requestId);
+      const txRef = doc(db, 'transactions', requestId);
+      const adminName = currentUserDisplayName;
+
+      let targetUid = '';
+      let targetAmount = 0;
+      let reqCode = '';
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const reqSnap = await tx.get(reqRef);
+          if (!reqSnap.exists()) throw new Error('Withdrawal request not found.');
+          const req = reqSnap.data() as WithdrawalRequest;
+          if (req.status !== 'Pending') {
+            throw new Error(`Request ${req.requestCode} is already ${req.status}.`);
+          }
+
+          const walletRef = doc(db, 'wallets', req.userId);
+          const userRef = doc(db, 'users', req.userId);
+          const [wSnap, uSnap, txSnap] = await Promise.all([
+            tx.get(walletRef),
+            tx.get(userRef),
+            tx.get(txRef),
+          ]);
+
+          if (!wSnap.exists() || !uSnap.exists()) {
+            throw new Error('Target wallet or profile not found.');
+          }
+          const wData = wSnap.data() as WalletAccount;
+          targetUid = req.userId;
+          targetAmount = req.amount;
+          reqCode = req.requestCode;
+
+          const cleanNote =
+            clampStr(note || '', 180) ||
+            (decision === 'Approved'
+              ? 'Demo withdrawal approved (simulation only — zero fiat/UPI payout)'
+              : 'Demo withdrawal simulation rejected');
+
+          if (decision === 'Approved') {
+            if (wData.balance < req.amount) {
+              throw new Error(
+                `Cannot approve ${req.requestCode}: player balance (${wData.balance.toLocaleString()}) is below ${req.amount.toLocaleString()} DNex Coins.`,
+              );
+            }
+            const nextBal = wData.balance - req.amount;
+            tx.update(walletRef, {
+              balance: nextBal,
+              totalCreditsSpent: (wData.totalCreditsSpent || 0) + req.amount,
+              lastTxId: req.id,
+              lastTxAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.update(userRef, {
+              walletBalance: nextBal,
+              updatedAt: serverTimestamp(),
+            });
+            if (txSnap.exists()) {
+              tx.update(txRef, {
+                status: 'Completed',
+                balanceBefore: wData.balance,
+                balanceAfter: nextBal,
+                description: clampStr(
+                  `Approved (Demo Only) ${req.requestCode} · TEST #${req.testMobileNumber}`,
+                  200,
+                ),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            tx.set(doc(db, 'users', req.userId, 'walletTransactions', req.id), {
+              id: req.id,
+              userId: req.userId,
+              type: 'WithdrawalSim',
+              amount: req.amount,
+              balanceAfter: nextBal,
+              title: clampStr(`Withdrawal Simulation Approved (${req.requestCode})`, 120),
+              referenceId: req.id,
+              createdAt: serverTimestamp(),
+            });
+
+            const auditId = generateTxGroupId('AUD');
+            tx.set(doc(db, 'admin_logs', auditId), {
+              id: auditId,
+              adminUid: user.uid,
+              adminName,
+              targetUserId: req.userId,
+              targetUserName: req.userName,
+              action: 'ApproveWithdrawalSimulation',
+              category: 'WithdrawalSim',
+              amount: req.amount,
+              balanceBefore: wData.balance,
+              balanceAfter: nextBal,
+              referenceId: req.id,
+              note: cleanNote,
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            if (txSnap.exists()) {
+              tx.update(txRef, {
+                status: 'Rejected',
+                description: clampStr(
+                  `Rejected Simulation ${req.requestCode} · ${cleanNote}`,
+                  200,
+                ),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            const auditId = generateTxGroupId('AUD');
+            tx.set(doc(db, 'admin_logs', auditId), {
+              id: auditId,
+              adminUid: user.uid,
+              adminName,
+              targetUserId: req.userId,
+              targetUserName: req.userName,
+              action: 'RejectWithdrawalSimulation',
+              category: 'WithdrawalSim',
+              amount: req.amount,
+              balanceBefore: wData.balance,
+              balanceAfter: wData.balance,
+              referenceId: req.id,
+              note: cleanNote,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          tx.update(reqRef, {
+            status: decision,
+            simulationNote: cleanNote,
+            reviewedBy: user.uid,
+            reviewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+
+        if (targetUid) {
+          await pushUserNotification({
+            targetUserId: targetUid,
+            category: decision === 'Approved' ? 'withdrawal_approved' : 'withdrawal_rejected',
+            title:
+              decision === 'Approved'
+                ? 'Withdrawal Simulation Approved (Demo Only)'
+                : 'Withdrawal Simulation Rejected',
+            message:
+              decision === 'Approved'
+                ? `Simulation ${reqCode} (${targetAmount.toLocaleString()} DNex Coins) marked Approved (demo only — no real money transferred).`
+                : `Simulation ${reqCode} (${targetAmount.toLocaleString()} DNex Coins) was rejected. Your DNex Coins balance was unchanged.`,
+            referenceId: requestId,
+          });
+        }
+        showToast(`Withdrawal simulation ${reqCode} marked ${decision}.`, 'success');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `withdrawal_requests/${requestId}`);
+      }
+    },
+    [user, isAdmin, currentUserDisplayName, pushUserNotification, showToast],
+  );
+
+  const adminToggleWalletFreeze = useCallback(
+    async (targetUid: string, nextStatus: WalletStatus, note?: string) => {
+      if (!user || !isAdmin) throw new Error('Server-verified admin authorization required.');
+      const walletRef = doc(db, 'wallets', targetUid);
+      const snap = await getDoc(walletRef);
+      if (!snap.exists()) throw new Error('Target wallet document does not exist yet.');
+      const wData = snap.data() as WalletAccount;
+      const targetUser = allUsers.find((u) => u.uid === targetUid);
+      const targetName = clampStr(
+        targetUser?.ign || targetUser?.displayName || 'Player',
+        80,
+      );
+
+      const batch = writeBatch(db);
+      batch.update(walletRef, {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      const auditId = generateTxGroupId('AUD');
+      batch.set(doc(db, 'admin_logs', auditId), {
+        id: auditId,
+        adminUid: user.uid,
+        adminName: currentUserDisplayName,
+        targetUserId: targetUid,
+        targetUserName: targetName,
+        action: nextStatus === 'Frozen' ? 'FreezeWallet' : 'UnfreezeWallet',
+        category: 'WalletStatus',
+        amount: 0,
+        balanceBefore: wData.balance,
+        balanceAfter: wData.balance,
+        referenceId: targetUid,
+        note: clampStr(note || `Wallet status changed to ${nextStatus}`, 200),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      await pushUserNotification({
+        targetUserId: targetUid,
+        category: 'security_warning',
+        title: nextStatus === 'Frozen' ? 'Wallet Temporarily Frozen' : 'Wallet Re-Activated',
+        message:
+          nextStatus === 'Frozen'
+            ? 'An administrator froze your DNex Coins wallet pending security review.'
+            : 'Your DNex Coins wallet has been restored to Active status.',
+        referenceId: targetUid,
+      });
+      showToast(`${targetName}'s wallet set to ${nextStatus}.`, 'info');
+    },
+    [user, isAdmin, allUsers, currentUserDisplayName, pushUserNotification, showToast],
+  );
+
+  const markWalletNotificationRead = useCallback(
+    async (notifId: string) => {
+      if (!user) return;
+      try {
+        await updateDoc(doc(db, 'users', user.uid, 'notifications', notifId), {
+          read: true,
+        });
+      } catch {
+        // Ignore
+      }
+    },
+    [user],
+  );
+
+  const markAllWalletNotificationsRead = useCallback(async () => {
+    if (!user) return;
+    const unread = walletNotifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    const batch = writeBatch(db);
+    for (const n of unread) {
+      batch.update(doc(db, 'users', user.uid, 'notifications', n.id), { read: true });
+    }
+    try {
+      await batch.commit();
+    } catch {
+      // Ignore
+    }
+  }, [user, walletNotifications]);
+
+  // =========================================================================
+  // EXISTING ADMIN & TOURNAMENT METHODS (NOW SYNCED WITH /wallets & /transactions)
+  // =========================================================================
   const adminUpdatePlayerCoins = useCallback(
     async (
       targetUid: string,
@@ -1217,35 +2441,84 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!user || !isAdmin) throw new Error('Admin authorization required.');
       const cleanAmount = Math.trunc(Number(amount));
       if (!Number.isFinite(cleanAmount) || cleanAmount !== Number(amount) || cleanAmount < 1 || cleanAmount > 1000000) {
-        throw new Error('Enter a whole coin amount between 1 and 1,000,000 Coins.');
+        throw new Error('Enter a whole coin amount between 1 and 1,000,000 DNex Coins.');
       }
       const cleanNote =
         clampStr(note, 160) ||
-        (action === 'AdminCredit' ? 'Admin Coin Credit' : 'Admin Balance Correction');
+        (action === 'AdminCredit' ? 'Admin DNex Coin Credit' : 'Admin Balance Correction');
 
       const targetUserRef = doc(db, 'users', targetUid);
+      const targetWalletRef = doc(db, 'wallets', targetUid);
       const txId = `adm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const adminName =
-        clampStr(userProfile?.ign || userProfile?.displayName || user.displayName || 'Admin', 80) || 'Admin';
+      const adminName = currentUserDisplayName;
 
       try {
         await runTransaction(db, async (tx) => {
-          const snap = await tx.get(targetUserRef);
+          const [snap, wSnap] = await Promise.all([tx.get(targetUserRef), tx.get(targetWalletRef)]);
           if (!snap.exists()) throw new Error('Player account not found.');
           const uData = snap.data() as UserProfile;
-          const currentBal = typeof uData.walletBalance === 'number' ? uData.walletBalance : 0;
+          const wData = wSnap.exists() ? (wSnap.data() as WalletAccount) : null;
+          const currentBal = wData ? wData.balance : typeof uData.walletBalance === 'number' ? uData.walletBalance : 0;
 
           if (action === 'AdminCorrection' && currentBal < cleanAmount) {
             throw new Error(
-              `Cannot deduct ${cleanAmount.toLocaleString()} Coins. Player currently has ${currentBal.toLocaleString()} Coins (negative balances are blocked).`,
+              `Cannot deduct ${cleanAmount.toLocaleString()} DNex Coins. Player currently has ${currentBal.toLocaleString()} DNex Coins.`,
             );
           }
 
           const nextBal =
             action === 'AdminCredit' ? currentBal + cleanAmount : currentBal - cleanAmount;
+          const targetName = clampStr(uData.ign || uData.displayName || 'Player', 80) || 'Player';
 
           tx.update(targetUserRef, {
             walletBalance: nextBal,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (wSnap.exists() && wData) {
+            tx.update(targetWalletRef, {
+              balance: nextBal,
+              totalCreditsReceived:
+                wData.totalCreditsReceived + (action === 'AdminCredit' ? cleanAmount : 0),
+              totalCreditsSpent:
+                wData.totalCreditsSpent + (action === 'AdminCorrection' ? cleanAmount : 0),
+              lastTxId: txId,
+              lastTxAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(targetWalletRef, {
+              userId: targetUid,
+              currency: 'DNex Coins',
+              balance: nextBal,
+              totalCreditsReceived: action === 'AdminCredit' ? nextBal : currentBal,
+              totalCreditsSpent: action === 'AdminCorrection' ? cleanAmount : 0,
+              status: 'Active',
+              lastTxId: txId,
+              lastTxAt: serverTimestamp(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          tx.set(doc(db, 'transactions', txId), {
+            id: txId,
+            txGroupId: txId,
+            idempotencyKey: txId,
+            userId: targetUid,
+            userName: targetName,
+            counterpartyId: user.uid,
+            counterpartyName: adminName,
+            type: action,
+            direction: action === 'AdminCredit' ? 'credit' : 'debit',
+            amount: cleanAmount,
+            balanceBefore: currentBal,
+            balanceAfter: nextBal,
+            status: 'Completed',
+            description: clampStr(cleanNote, 200),
+            sessionId: '',
+            referenceId: txId,
+            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
 
@@ -1263,7 +2536,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           tx.set(doc(db, 'adminWalletLogs', txId), {
             id: txId,
             targetUserId: targetUid,
-            targetUserName: clampStr(uData.ign || uData.displayName || 'Player', 80) || 'Player',
+            targetUserName: targetName,
             targetFfUid: (uData.ffUid || '').trim(),
             adminUid: user.uid,
             adminName,
@@ -1274,12 +2547,40 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             note: cleanNote,
             createdAt: serverTimestamp(),
           });
+
+          const auditId = generateTxGroupId('AUD');
+          tx.set(doc(db, 'admin_logs', auditId), {
+            id: auditId,
+            adminUid: user.uid,
+            adminName,
+            targetUserId: targetUid,
+            targetUserName: targetName,
+            action,
+            category: 'WalletAdjustment',
+            amount: cleanAmount,
+            balanceBefore: currentBal,
+            balanceAfter: nextBal,
+            referenceId: txId,
+            note: cleanNote,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        await pushUserNotification({
+          targetUserId: targetUid,
+          category: action === 'AdminCredit' ? 'demo_credit_added' : 'security_warning',
+          title: action === 'AdminCredit' ? 'Admin Credited DNex Coins' : 'Wallet Balance Adjusted',
+          message:
+            action === 'AdminCredit'
+              ? `+${cleanAmount.toLocaleString()} DNex Coins credited by admin (${cleanNote}).`
+              : `-${cleanAmount.toLocaleString()} DNex Coins adjusted by admin (${cleanNote}).`,
+          referenceId: txId,
         });
 
         showToast(
           action === 'AdminCredit'
-            ? `Credited +${cleanAmount.toLocaleString()} Coins to player wallet.`
-            : `Corrected wallet balance by -${cleanAmount.toLocaleString()} Coins.`,
+            ? `Credited +${cleanAmount.toLocaleString()} DNex Coins to player wallet.`
+            : `Corrected wallet balance by -${cleanAmount.toLocaleString()} DNex Coins.`,
           'success',
         );
       } catch (err) {
@@ -1289,7 +2590,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         handleFirestoreError(err, OperationType.WRITE, `users/${targetUid}`);
       }
     },
-    [user, userProfile, isAdmin, showToast],
+    [user, isAdmin, currentUserDisplayName, pushUserNotification, showToast],
   );
 
   const deletePlayerAccount = useCallback(
@@ -1300,6 +2601,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       try {
         await deleteDoc(doc(db, 'users', targetUid));
+        await deleteDoc(doc(db, 'player_directory', targetUid)).catch(() => undefined);
         if (adminUids.includes(targetUid)) {
           await deleteDoc(doc(db, 'admins', targetUid)).catch(() => undefined);
         }
@@ -1323,6 +2625,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const regRef = doc(db, 'registrations', regDocId);
       const tourneyRef = doc(db, 'tournaments', tournament.id);
       const userRef = doc(db, 'users', user.uid);
+      const walletRef = doc(db, 'wallets', user.uid);
       const reminderRef = doc(db, 'users', user.uid, 'reminders', tournament.id);
 
       const cleanCode = `DNX-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
@@ -1335,15 +2638,18 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const entryTxId = `entry_${tournament.id}_${user.uid}`;
       const entryTxRef = doc(db, 'users', user.uid, 'walletTransactions', entryTxId);
+      const ledgerTxRef = doc(db, 'transactions', entryTxId);
 
       try {
         const createdReg = await runTransaction(db, async (tx) => {
-          const [existingRegSnap, existingEntryTxSnap, freshTourneySnap, freshUserSnap] = await Promise.all([
-            tx.get(regRef),
-            tx.get(entryTxRef),
-            tx.get(tourneyRef),
-            tx.get(userRef),
-          ]);
+          const [existingRegSnap, existingEntryTxSnap, freshTourneySnap, freshUserSnap, freshWalletSnap] =
+            await Promise.all([
+              tx.get(regRef),
+              tx.get(entryTxRef),
+              tx.get(tourneyRef),
+              tx.get(userRef),
+              tx.get(walletRef),
+            ]);
 
           if (existingRegSnap.exists()) {
             throw new Error('You have already registered for this tournament.');
@@ -1360,9 +2666,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
           const freshTourney = freshTourneySnap.data() as Tournament;
           const freshUser = freshUserSnap.data() as UserProfile;
+          const freshWallet = freshWalletSnap.exists()
+            ? (freshWalletSnap.data() as WalletAccount)
+            : null;
 
           if (freshUser.isBanned) {
             throw new Error('Your account is currently suspended from tournament entry.');
+          }
+          if (freshWallet?.status === 'Frozen') {
+            throw new Error('Your DNex Coins wallet is frozen by an administrator.');
           }
           if (freshTourney.status === 'Completed') {
             throw new Error('This tournament has already ended.');
@@ -1371,11 +2683,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             throw new Error('All tournament slots are full.');
           }
 
-          const currentBalance = typeof freshUser.walletBalance === 'number' ? freshUser.walletBalance : 0;
+          const currentBalance = freshWallet
+            ? freshWallet.balance
+            : typeof freshUser.walletBalance === 'number'
+              ? freshUser.walletBalance
+              : 0;
           const entryFee = Number(freshTourney.entryFee) || 0;
           if (entryFee > 0 && currentBalance < entryFee) {
             throw new Error(
-              `Insufficient Virtual Coins. You need ${entryFee.toLocaleString()} Coins in your wallet (available: ${currentBalance.toLocaleString()} Coins).`,
+              `Insufficient DNex Coins. You need ${entryFee.toLocaleString()} DNex Coins in your wallet (available: ${currentBalance.toLocaleString()} DNex Coins).`,
             );
           }
 
@@ -1422,6 +2738,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
 
           if (entryFee > 0) {
+            if (freshWallet) {
+              tx.update(walletRef, {
+                balance: nextBalance,
+                totalCreditsSpent: (freshWallet.totalCreditsSpent || 0) + entryFee,
+                lastTxId: entryTxId,
+                lastTxAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
             tx.set(entryTxRef, {
               id: entryTxId,
               userId: user.uid,
@@ -1431,6 +2756,26 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               title: clampStr(`Match Entry: ${freshTourney.title}`, 120),
               referenceId: freshTourney.id,
               createdAt: serverTimestamp(),
+            });
+            tx.set(ledgerTxRef, {
+              id: entryTxId,
+              txGroupId: entryTxId,
+              idempotencyKey: entryTxId,
+              userId: user.uid,
+              userName: clampStr(ign || freshUser.displayName, 80) || 'Player',
+              counterpartyId: freshTourney.id,
+              counterpartyName: clampStr(freshTourney.title, 80),
+              type: 'EntryFee',
+              direction: 'debit',
+              amount: entryFee,
+              balanceBefore: currentBalance,
+              balanceAfter: nextBalance,
+              status: 'Completed',
+              description: clampStr(`Tournament Entry: ${freshTourney.title}`, 200),
+              sessionId: '',
+              referenceId: freshTourney.id,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
             });
           }
 
@@ -1444,7 +2789,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             updatedAt: serverTimestamp(),
           });
         } catch {
-          // Non-fatal if profile sync fails
+          // Non-fatal
         }
         try {
           localStorage.setItem(
@@ -1467,9 +2812,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           err instanceof Error &&
           (err.message.includes('already registered') ||
             err.message.includes('Duplicate coin deduction') ||
-            err.message.includes('Insufficient Virtual Coins') ||
+            err.message.includes('Insufficient DNex Coins') ||
             err.message.includes('slots are full') ||
             err.message.includes('already ended') ||
+            err.message.includes('frozen') ||
             err.message.includes('suspended'))
         ) {
           throw err;
@@ -1483,18 +2829,27 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const updateUserProfile = useCallback(
     async (updates: {
       displayName: string;
+      username?: string;
       ign: string;
       ffUid: string;
       photoURL: string;
       phone: string;
     }) => {
       if (!user) throw new Error('Not signed in.');
+      const cleanName = clampStr(updates.displayName, 80) || 'Arena Player';
+      const cleanIgn = clampStr(updates.ign, 40);
+      const cleanPhoto = clampStr(updates.photoURL, 500) || ASSETS.defaultAvatar;
+      const cleanUsername =
+        clampStr(updates.username || userProfile?.username || cleanIgn || cleanName, 40) ||
+        cleanName;
+
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', user.uid), {
-        displayName: clampStr(updates.displayName, 80) || 'Arena Player',
-        ign: clampStr(updates.ign, 40),
+        displayName: cleanName,
+        username: cleanUsername,
+        ign: cleanIgn,
         ffUid: updates.ffUid.trim(),
-        photoURL: clampStr(updates.photoURL, 500) || ASSETS.defaultAvatar,
+        photoURL: cleanPhoto,
         updatedAt: serverTimestamp(),
       });
       batch.set(
@@ -1507,14 +2862,47 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         },
         { merge: true },
       );
+      batch.set(doc(db, 'player_directory', user.uid), {
+        uid: user.uid,
+        username: cleanUsername,
+        ign: cleanIgn,
+        displayName: cleanName,
+        photoURL: cleanPhoto,
+        isBanned: Boolean(userProfile?.isBanned),
+        updatedAt: serverTimestamp(),
+      });
+
       try {
         await batch.commit();
+
+        const handles = Array.from(
+          new Set([normalizeHandleKey(cleanUsername), normalizeHandleKey(cleanIgn)].filter((h) => h.length >= 2)),
+        );
+        for (const handleKey of handles) {
+          try {
+            const hRef = doc(db, 'usernames', handleKey);
+            const hSnap = await getDoc(hRef);
+            if (!hSnap.exists() || hSnap.data()?.uid === user.uid) {
+              await setDoc(hRef, {
+                handleKey,
+                uid: user.uid,
+                username: cleanUsername,
+                ign: cleanIgn,
+                displayName: cleanName,
+                photoURL: cleanPhoto,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } catch {
+            // Ignore collision
+          }
+        }
         showToast('Profile updated.', 'success');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
       }
     },
-    [user, showToast],
+    [user, userProfile, showToast],
   );
 
   const fetchRoomCredentials = useCallback(
@@ -1717,7 +3105,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const updateRegistrationStatus = useCallback(
     async (registrationDocId: string, status: RegistrationStatus) => {
-      if (!isAdmin) throw new Error('Admin authorization required.');
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
       const regRef = doc(db, 'registrations', registrationDocId);
       try {
         let refundedAmount = 0;
@@ -1732,10 +3120,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (status === 'Rejected') {
             const tourneyRef = doc(db, 'tournaments', reg.tournamentId);
             const playerRef = doc(db, 'users', reg.userId);
+            const walletRef = doc(db, 'wallets', reg.userId);
             const reminderRef = doc(db, 'users', reg.userId, 'reminders', reg.tournamentId);
-            const [tourneySnap, playerSnap, reminderSnap] = await Promise.all([
+            const [tourneySnap, playerSnap, walletSnap, reminderSnap] = await Promise.all([
               tx.get(tourneyRef),
               tx.get(playerRef),
+              tx.get(walletRef),
               tx.get(reminderRef),
             ]);
 
@@ -1745,11 +3135,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
             if (playerSnap.exists()) {
               const pData = playerSnap.data() as UserProfile;
+              const wData = walletSnap.exists() ? (walletSnap.data() as WalletAccount) : null;
               const currentJoined = typeof pData.totalJoined === 'number' ? pData.totalJoined : 0;
               const nextJoined = reg.status !== 'Rejected' ? Math.max(0, currentJoined - 1) : currentJoined;
 
               if (reg.status !== 'Rejected' && feePaid > 0 && tourneyStatus !== 'Completed') {
-                const currentBal = typeof pData.walletBalance === 'number' ? pData.walletBalance : 0;
+                const currentBal = wData ? wData.balance : typeof pData.walletBalance === 'number' ? pData.walletBalance : 0;
                 const nextBal = currentBal + feePaid;
                 tx.update(playerRef, {
                   walletBalance: nextBal,
@@ -1757,6 +3148,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   updatedAt: serverTimestamp(),
                 });
                 const txId = `refund_${reg.tournamentId}_${reg.userId}_${Date.now()}`;
+                if (wData) {
+                  tx.update(walletRef, {
+                    balance: nextBal,
+                    totalCreditsReceived: (wData.totalCreditsReceived || 0) + feePaid,
+                    lastTxId: txId,
+                    lastTxAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                }
                 tx.set(doc(db, 'users', reg.userId, 'walletTransactions', txId), {
                   id: txId,
                   userId: reg.userId,
@@ -1766,6 +3166,26 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   title: clampStr(`Entry Refund: ${reg.tournamentTitle}`, 120),
                   referenceId: reg.tournamentId,
                   createdAt: serverTimestamp(),
+                });
+                tx.set(doc(db, 'transactions', txId), {
+                  id: txId,
+                  txGroupId: txId,
+                  idempotencyKey: txId,
+                  userId: reg.userId,
+                  userName: clampStr(reg.ign || reg.playerName, 80) || 'Player',
+                  counterpartyId: user.uid,
+                  counterpartyName: currentUserDisplayName,
+                  type: 'Refund',
+                  direction: 'credit',
+                  amount: feePaid,
+                  balanceBefore: currentBal,
+                  balanceAfter: nextBal,
+                  status: 'Completed',
+                  description: clampStr(`Tournament Entry Refund: ${reg.tournamentTitle}`, 200),
+                  sessionId: '',
+                  referenceId: reg.tournamentId,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
                 });
                 refundedAmount = feePaid;
               } else if (nextJoined !== currentJoined) {
@@ -1802,7 +3222,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         showToast(
           deletedOnReject
             ? refundedAmount > 0
-              ? `Player removed and ${refundedAmount.toLocaleString()} Coins refunded to wallet.`
+              ? `Player removed and ${refundedAmount.toLocaleString()} DNex Coins refunded to wallet.`
               : 'Player removed from tournament.'
             : `Registration ${status.toLowerCase()}.`,
           'success',
@@ -1811,7 +3231,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         handleFirestoreError(err, OperationType.UPDATE, `registrations/${registrationDocId}`);
       }
     },
-    [isAdmin, showToast],
+    [user, isAdmin, currentUserDisplayName, showToast],
   );
 
   const sendAnnouncement = useCallback(
@@ -1946,20 +3366,23 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         let totalCreditedAmount = 0;
 
         await runTransaction(db, async (tx) => {
-          // 1. Perform all Firestore reads before any writes
           const resSnap = await tx.get(resRef);
           const uids = Array.from(creditMap.keys());
           const userReads = await Promise.all(
             uids.map(async (uid) => {
               const userRef = doc(db, 'users', uid);
+              const walletRef = doc(db, 'wallets', uid);
               const txId = `prize_${payload.tournament.id}_${uid}`;
               const txRef = doc(db, 'users', uid, 'walletTransactions', txId);
-              const [userSnap, txSnap] = await Promise.all([tx.get(userRef), tx.get(txRef)]);
-              return { uid, userRef, userSnap, txId, txRef, txSnap };
+              const [userSnap, walletSnap, txSnap] = await Promise.all([
+                tx.get(userRef),
+                tx.get(walletRef),
+                tx.get(txRef),
+              ]);
+              return { uid, userRef, userSnap, walletRef, walletSnap, txId, txRef, txSnap };
             }),
           );
 
-          // 2. Credit wallets & write passbook entries
           const paidUserIds = new Set<string>();
           for (const rec of userReads) {
             const credit = creditMap.get(rec.uid);
@@ -1972,7 +3395,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
             if (credit.total > 0) {
               const uData = rec.userSnap.data() as UserProfile;
-              const currentBal = typeof uData.walletBalance === 'number' ? uData.walletBalance : 0;
+              const wData = rec.walletSnap.exists() ? (rec.walletSnap.data() as WalletAccount) : null;
+              const currentBal = wData ? wData.balance : typeof uData.walletBalance === 'number' ? uData.walletBalance : 0;
               const nextBal = currentBal + credit.total;
 
               tx.update(rec.userRef, {
@@ -1982,12 +3406,22 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 updatedAt: serverTimestamp(),
               });
 
+              if (wData) {
+                tx.update(rec.walletRef, {
+                  balance: nextBal,
+                  totalCreditsReceived: (wData.totalCreditsReceived || 0) + credit.total,
+                  lastTxId: rec.txId,
+                  lastTxAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+
               const breakdown =
                 credit.placementPrize > 0 && credit.perKillEarnings > 0
-                  ? `Rank ${credit.placementPrize} Coins + Kills ${credit.perKillEarnings} Coins`
+                  ? `Rank ${credit.placementPrize} + Kills ${credit.perKillEarnings} DNex Coins`
                   : credit.perKillEarnings > 0
-                    ? `Kill Bonus ${credit.perKillEarnings} Coins`
-                    : `Rank Reward ${credit.placementPrize} Coins`;
+                    ? `Kill Bonus ${credit.perKillEarnings} DNex Coins`
+                    : `Rank Reward ${credit.placementPrize} DNex Coins`;
 
               tx.set(rec.txRef, {
                 id: rec.txId,
@@ -1998,6 +3432,27 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 title: clampStr(`${payload.tournament.title} (${breakdown})`, 120),
                 referenceId: payload.tournament.id,
                 createdAt: serverTimestamp(),
+              });
+
+              tx.set(doc(db, 'transactions', rec.txId), {
+                id: rec.txId,
+                txGroupId: rec.txId,
+                idempotencyKey: rec.txId,
+                userId: rec.uid,
+                userName: clampStr(uData.ign || uData.displayName, 80) || 'Player',
+                counterpartyId: payload.tournament.id,
+                counterpartyName: clampStr(payload.tournament.title, 80),
+                type: 'MatchReward',
+                direction: 'credit',
+                amount: credit.total,
+                balanceBefore: currentBal,
+                balanceAfter: nextBal,
+                status: 'Completed',
+                description: clampStr(`${payload.tournament.title} (${breakdown})`, 200),
+                sessionId: '',
+                referenceId: payload.tournament.id,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
               });
 
               paidUserIds.add(rec.uid);
@@ -2046,7 +3501,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         showToast(
           creditedPlayers > 0
-            ? `Match completed! ${totalCreditedAmount.toLocaleString()} Coins credited to ${creditedPlayers} player wallet${creditedPlayers > 1 ? 's' : ''}.`
+            ? `Match completed! ${totalCreditedAmount.toLocaleString()} DNex Coins credited to ${creditedPlayers} player wallet${creditedPlayers > 1 ? 's' : ''}.`
             : 'Official winners declared and tournament completed.',
           'success',
         );
@@ -2086,10 +3541,19 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     async (targetUid: string, nextBan: boolean) => {
       if (!isAdmin) throw new Error('Admin authorization required.');
       try {
-        await updateDoc(doc(db, 'users', targetUid), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'users', targetUid), {
           isBanned: nextBan,
           updatedAt: serverTimestamp(),
         });
+        const dirSnap = await getDoc(doc(db, 'player_directory', targetUid));
+        if (dirSnap.exists()) {
+          batch.update(doc(db, 'player_directory', targetUid), {
+            isBanned: nextBan,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
         showToast(nextBan ? 'Player suspended.' : 'Player reinstated.', 'info');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
@@ -2113,7 +3577,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 emailStr = clampStr(fetched, 160);
               }
             } catch {
-              // Ignore lookup failure
+              // Ignore
             }
           }
           if (emailStr.length < 3) {
@@ -2140,6 +3604,57 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [user, isAdmin, showToast],
   );
 
+  const seedStarterData = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    const now = Date.now();
+    const hour = 3600 * 1000;
+    const batch = writeBatch(db);
+
+    const starterTournaments: Array<Omit<Tournament, 'createdAt' | 'updatedAt'>> = [
+      {
+        id: 'dnx_squad_championship',
+        title: 'DEENEX Bermuda Pro League',
+        mode: 'SQUAD',
+        mapName: 'Bermuda Remastered',
+        bannerUrl: ASSETS.heroFeatured,
+        matchDate: 'Tonight',
+        matchTime: '21:00 IST',
+        startTimestamp: now + 2 * hour,
+        entryFee: 50,
+        prizePool: 15000,
+        perKill: 25,
+        totalSlots: 48,
+        registeredCount: 34,
+        status: 'Live',
+        featured: true,
+        instructions:
+          'Join the custom room 10 minutes before match start. Squad captains must ensure all registered UIDs match the lobby slots. Emulators and third-party scripts are strictly prohibited.',
+        rules:
+          '1. Strictly mobile devices only; emulator players face instant disqualification.\n2. Teaming with rival squads results in permanent account ban.\n3. Booyah awards 12 placement points; each elimination grants 1 point.\n4. Screenshot your final standings in case of tie-breaker review.',
+        createdBy: user.uid,
+      },
+    ];
+
+    for (const t of starterTournaments) {
+      const tRef = doc(db, 'tournaments', t.id);
+      const tSnap = await getDoc(tRef);
+      if (!tSnap.exists()) {
+        batch.set(tRef, {
+          ...t,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    try {
+      await batch.commit();
+      showToast('Starter tournaments initialized.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'tournaments');
+    }
+  }, [user, isAdmin, showToast]);
+
   return (
     <ArenaContext.Provider
       value={{
@@ -2147,9 +3662,20 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         authReady,
         isAdmin,
         userProfile,
+        walletAccount,
         walletBalance,
         walletTransactions,
+        ledgerTransactions,
+        paymentSessions,
+        withdrawalRequests,
+        walletNotifications,
         adminWalletLogs,
+        adminAuditLogs,
+        securityEvents,
+        allWallets,
+        allLedgerTransactions,
+        allPaymentSessions,
+        allWithdrawalRequests,
         userContact,
         notificationPref,
         matchReminders,
@@ -2175,6 +3701,19 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         sendTestPushReminder,
         dismissMatchReminder,
         dismissBroadcastAlert,
+        createDemoPaymentSession,
+        submitDemoSessionForVerification,
+        expirePaymentSession,
+        adminConfirmDemoSession,
+        adminRejectDemoSession,
+        lookupPaymentRecipient,
+        sendDnexCoins,
+        submitWithdrawalSimulation,
+        cancelWithdrawalSimulation,
+        adminProcessWithdrawal,
+        adminToggleWalletFreeze,
+        markWalletNotificationRead,
+        markAllWalletNotificationsRead,
         adminUpdatePlayerCoins,
         deletePlayerAccount,
         registerForTournament,

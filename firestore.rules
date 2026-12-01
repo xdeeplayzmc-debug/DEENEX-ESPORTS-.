@@ -40,6 +40,11 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(uid)).data.isBanned == true;
     }
 
+    function isWalletActive(uid) {
+      return !exists(/databases/$(database)/documents/wallets/$(uid)) ||
+        get(/databases/$(database)/documents/wallets/$(uid)).data.status == 'Active';
+    }
+
     function userWallet(data) {
       return ('walletBalance' in data && data.walletBalance is number) ? data.walletBalance : 0;
     }
@@ -51,12 +56,13 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'displayName', 'ign', 'ffUid', 'photoURL', 'walletBalance',
+          'uid', 'displayName', 'username', 'ign', 'ffUid', 'photoURL', 'walletBalance',
           'totalJoined', 'totalWins', 'totalEarnings', 'isBanned',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
         data.ign is string && data.ign.size() <= 40 &&
         data.ffUid is string && data.ffUid.size() <= 16 && data.ffUid.matches('^(|[0-9]{8,12})$') &&
         data.photoURL is string && data.photoURL.size() <= 500 &&
@@ -67,6 +73,224 @@ service cloud.firestore {
         data.isBanned is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidWalletAccount(data) {
+      return data.keys().hasAll([
+          'userId', 'currency', 'balance', 'totalCreditsReceived',
+          'totalCreditsSpent', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'currency', 'balance', 'totalCreditsReceived',
+          'totalCreditsSpent', 'status', 'lastTxId', 'lastTxAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.currency == 'DNex Coins' &&
+        data.balance is number && data.balance >= 0 && data.balance <= 10000000 &&
+        data.totalCreditsReceived is number && data.totalCreditsReceived >= 0 && data.totalCreditsReceived <= 100000000 &&
+        data.totalCreditsSpent is number && data.totalCreditsSpent >= 0 && data.totalCreditsSpent <= 100000000 &&
+        data.status in ['Active', 'Frozen'] &&
+        (!('lastTxId' in data) || (data.lastTxId is string && data.lastTxId.size() <= 128)) &&
+        (!('lastTxAt' in data) || data.lastTxAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'txGroupId', 'idempotencyKey', 'userId', 'userName',
+          'counterpartyId', 'counterpartyName', 'type', 'direction',
+          'amount', 'balanceBefore', 'balanceAfter', 'status',
+          'description', 'sessionId', 'referenceId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'txGroupId', 'idempotencyKey', 'userId', 'userName',
+          'counterpartyId', 'counterpartyName', 'type', 'direction',
+          'amount', 'balanceBefore', 'balanceAfter', 'status',
+          'description', 'sessionId', 'referenceId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.txGroupId) &&
+        isValidId(data.idempotencyKey) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.counterpartyId is string && data.counterpartyId.size() <= 128 &&
+        data.counterpartyName is string && data.counterpartyName.size() <= 80 &&
+        data.type in [
+          'DemoCredit', 'TransferSent', 'TransferReceived', 'WithdrawalSim',
+          'WithdrawalRefund', 'EntryFee', 'MatchReward', 'Refund',
+          'AdminCredit', 'AdminCorrection'
+        ] &&
+        data.direction in ['credit', 'debit', 'neutral'] &&
+        data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+        data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 10000000 &&
+        data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
+        data.status in ['Completed', 'Pending', 'Failed', 'Rejected', 'Cancelled', 'Expired'] &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+        data.sessionId is string && data.sessionId.size() <= 128 &&
+        isValidId(data.referenceId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSession(data) {
+      return data.keys().hasAll([
+          'id', 'sessionCode', 'transactionId', 'userId', 'userName',
+          'amount', 'qrPayload', 'status', 'expiresAtMs', 'durationSeconds',
+          'confirmedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'sessionCode', 'transactionId', 'userId', 'userName',
+          'amount', 'qrPayload', 'status', 'expiresAtMs', 'durationSeconds',
+          'confirmedBy', 'confirmedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.sessionCode is string && data.sessionCode.size() >= 4 && data.sessionCode.size() <= 40 &&
+        data.sessionCode.matches('^SES-[A-Z0-9_\\-]+$') &&
+        isValidId(data.transactionId) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.amount is int && data.amount >= 1 && data.amount <= 100000 &&
+        data.qrPayload is string && data.qrPayload.size() >= 10 && data.qrPayload.size() <= 300 &&
+        data.status in ['Active', 'PendingVerification', 'Confirmed', 'Expired', 'Rejected'] &&
+        data.expiresAtMs is int && data.expiresAtMs > 0 &&
+        data.durationSeconds is int && data.durationSeconds == 120 &&
+        data.confirmedBy is string && data.confirmedBy.size() <= 128 &&
+        (!('confirmedAt' in data) || data.confirmedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWithdrawalRequest(data) {
+      return data.keys().hasAll([
+          'id', 'requestCode', 'userId', 'userName', 'amount',
+          'testMobileNumber', 'status', 'simulationNote', 'reviewedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'requestCode', 'userId', 'userName', 'amount',
+          'testMobileNumber', 'status', 'simulationNote', 'reviewedBy',
+          'reviewedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.requestCode is string && data.requestCode.size() >= 4 && data.requestCode.size() <= 40 &&
+        data.requestCode.matches('^WDR-[A-Z0-9_\\-]+$') &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.amount is int && data.amount >= 1 && data.amount <= 1000000 &&
+        data.testMobileNumber is string && data.testMobileNumber.matches('^[0-9]{8,15}$') &&
+        data.status in ['Pending', 'Approved', 'Rejected', 'Cancelled'] &&
+        data.simulationNote is string && data.simulationNote.size() >= 1 && data.simulationNote.size() <= 200 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'adminUid', 'adminName', 'targetUserId', 'targetUserName',
+          'action', 'category', 'amount', 'balanceBefore', 'balanceAfter',
+          'referenceId', 'note', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'adminUid', 'adminName', 'targetUserId', 'targetUserName',
+          'action', 'category', 'amount', 'balanceBefore', 'balanceAfter',
+          'referenceId', 'note', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.adminUid) &&
+        data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 80 &&
+        isValidId(data.targetUserId) &&
+        data.targetUserName is string && data.targetUserName.size() >= 1 && data.targetUserName.size() <= 80 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.category in ['DemoCredit', 'WithdrawalSim', 'WalletAdjustment', 'WalletStatus', 'Security'] &&
+        data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
+        data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 10000000 &&
+        data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
+        isValidId(data.referenceId) &&
+        data.note is string && data.note.size() >= 1 && data.note.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSecurityEvent(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'userName', 'eventType', 'severity',
+          'reason', 'referenceId', 'amountAttempted', 'blocked', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'userName', 'eventType', 'severity',
+          'reason', 'referenceId', 'amountAttempted', 'blocked', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.eventType in [
+          'DuplicateTransaction', 'ExpiredSession', 'RateLimitExceeded',
+          'NegativeBalanceAttempt', 'InvalidAmount', 'UnauthorizedAccess',
+          'SuspiciousActivity', 'RepeatedSessionSpam'
+        ] &&
+        data.severity in ['Low', 'Medium', 'High', 'Critical'] &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240 &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        data.amountAttempted is number && data.amountAttempted >= -100000000 && data.amountAttempted <= 100000000 &&
+        data.blocked is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPlayerDirectoryEntry(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'ign', 'displayName', 'photoURL', 'isBanned', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'ign', 'displayName', 'photoURL', 'isBanned', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
+        data.ign is string && data.ign.size() <= 40 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.isBanned is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.keys().hasAll([
+          'handleKey', 'uid', 'username', 'ign', 'displayName', 'photoURL', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'handleKey', 'uid', 'username', 'ign', 'displayName', 'photoURL', 'updatedAt'
+        ]) &&
+        isValidId(data.handleKey) &&
+        data.handleKey.size() >= 2 && data.handleKey.size() <= 48 &&
+        isValidId(data.uid) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
+        data.ign is string && data.ign.size() <= 40 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserWalletNotification(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'category', 'title', 'message', 'referenceId', 'read', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'category', 'title', 'message', 'referenceId', 'read', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.category in [
+          'demo_credit_added', 'payment_sent', 'payment_received', 'payment_failed',
+          'withdrawal_submitted', 'withdrawal_approved', 'withdrawal_rejected',
+          'qr_expired', 'security_warning'
+        ] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
+        data.referenceId is string && data.referenceId.size() <= 128 &&
+        data.read is bool &&
+        data.createdAt is timestamp;
     }
 
     function isValidPrivateContact(data) {
@@ -295,7 +519,11 @@ service cloud.firestore {
         ]) &&
         isValidId(data.id) &&
         isValidId(data.userId) &&
-        data.type in ['EntryFee', 'MatchReward', 'Refund', 'AdminCredit', 'AdminCorrection', 'Prize', 'Adjustment'] &&
+        data.type in [
+          'EntryFee', 'MatchReward', 'Refund', 'AdminCredit', 'AdminCorrection',
+          'Prize', 'Adjustment', 'DemoCredit', 'TransferSent', 'TransferReceived',
+          'WithdrawalSim', 'WithdrawalRefund'
+        ] &&
         data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
         data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
@@ -328,14 +556,14 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // Users collection (Virtual Coins balance & profile stats)
+    // Users collection (Virtual DNex Coins balance & profile stats)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isVerifiedEmail() &&
         isValidId(userId) &&
-        isValidUserProfile(incoming()) &&
         isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
         'walletBalance' in incoming() &&
         incoming().walletBalance == 0 &&
@@ -351,10 +579,11 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
           (isOwner(userId) && !('walletBalance' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'updatedAt']) && incoming().walletBalance == 0) ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'ign', 'ffUid', 'photoURL', 'updatedAt'])) ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['totalJoined', 'walletBalance', 'updatedAt']) && incoming().totalJoined == existing().totalJoined + 1 && incoming().walletBalance is number && incoming().walletBalance >= 0 && incoming().walletBalance <= userWallet(existing()))
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'ign', 'ffUid', 'photoURL', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'updatedAt']) && existsAfter(/databases/$(database)/documents/wallets/$(userId)) && incoming().walletBalance == getAfter(/databases/$(database)/documents/wallets/$(userId)).data.balance) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['totalJoined', 'walletBalance', 'updatedAt']) && incoming().totalJoined == existing().totalJoined + 1 && incoming().walletBalance is number && incoming().walletBalance >= 0 && incoming().walletBalance <= userWallet(existing())) ||
+          isAdmin()
         );
       allow delete: if isAdmin() && isValidId(userId);
 
@@ -406,7 +635,37 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(reminderId) && (isOwner(userId) || isAdmin());
       }
 
-      // Immutable virtual coin wallet transaction ledger
+      // User wallet & security notifications subcollection
+      match /notifications/{notifId} {
+        allow get: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerifiedEmail() &&
+          isValidId(userId) &&
+          isValidId(notifId) &&
+          isValidUserWalletNotification(incoming()) &&
+          incoming().id == notifId &&
+          incoming().userId == userId &&
+          incoming().createdAt == request.time && (
+            isOwner(userId) ||
+            isAdmin() ||
+            (
+              incoming().category == 'payment_received' &&
+              isValidId(incoming().referenceId) &&
+              existsAfter(/databases/$(database)/documents/transactions/$(incoming().referenceId + '_IN')) &&
+              getAfter(/databases/$(database)/documents/transactions/$(incoming().referenceId + '_IN')).data.userId == userId &&
+              getAfter(/databases/$(database)/documents/transactions/$(incoming().referenceId + '_IN')).data.counterpartyId == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedEmail() &&
+          isValidId(userId) &&
+          isValidId(notifId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserWalletNotification(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Immutable virtual coin wallet transaction legacy mirror
       match /walletTransactions/{txId} {
         allow get: if isValidId(userId) && isValidId(txId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) || isAdmin();
@@ -417,20 +676,367 @@ service cloud.firestore {
           incoming().id == txId &&
           incoming().userId == userId &&
           incoming().createdAt == request.time && (
-            isAdmin() ||
             (
               isOwner(userId) &&
               incoming().type == 'EntryFee' &&
               txId == 'entry_' + incoming().referenceId + '_' + request.auth.uid &&
               existsAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)) &&
               getAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)).data.entryFeePaid == incoming().amount
-            )
+            ) ||
+            isAdmin()
           );
         allow update, delete: if false;
       }
     }
 
-    // Immutable admin wallet credit & balance correction audit log
+    // Dedicated DNex Coins wallets collection (Atomic & Default-Deny Safe)
+    match /wallets/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidWalletAccount(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'Active' &&
+        incoming().totalCreditsSpent == 0 &&
+        incoming().totalCreditsReceived == incoming().balance &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          incoming().balance == 0 ||
+          (
+            exists(/databases/$(database)/documents/users/$(userId)) &&
+            incoming().balance == userWallet(get(/databases/$(database)/documents/users/$(userId)).data)
+          )
+        );
+      allow update: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isValidWalletAccount(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().currency == existing().currency &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // 1. Sender P2P debit (rate-limited >= 3s, prevents negative balance, coupled atomically with both _OUT & _IN ledger entries)
+          (
+            isOwner(userId) &&
+            existing().status == 'Active' &&
+            !isUserBanned(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalCreditsSpent', 'lastTxId', 'lastTxAt', 'updatedAt']) &&
+            incoming().lastTxAt == request.time &&
+            isValidId(incoming().lastTxId) &&
+            (!('lastTxAt' in existing()) || request.time.toMillis() >= existing().lastTxAt.toMillis() + 3000) &&
+            incoming().balance >= 0 &&
+            incoming().balance < existing().balance &&
+            incoming().totalCreditsSpent == existing().totalCreditsSpent + (existing().balance - incoming().balance) &&
+            (existing().balance - incoming().balance) <= 100000 &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.type == 'TransferSent' &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.amount == (existing().balance - incoming().balance) &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')).data.type == 'TransferReceived' &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')).data.counterpartyId == userId &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')).data.amount == (existing().balance - incoming().balance)
+          ) ||
+          // 2. Recipient P2P credit (strictly coupled with sender's TransferSent + recipient's TransferReceived)
+          (
+            !isOwner(userId) &&
+            existing().status == 'Active' &&
+            !isUserBanned(userId) &&
+            !isUserBanned(request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalCreditsReceived', 'lastTxId', 'updatedAt']) &&
+            isValidId(incoming().lastTxId) &&
+            incoming().balance > existing().balance &&
+            (incoming().balance - existing().balance) <= 100000 &&
+            incoming().totalCreditsReceived == existing().totalCreditsReceived + (incoming().balance - existing().balance) &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.type == 'TransferSent' &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.counterpartyId == userId &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_OUT')).data.amount == (incoming().balance - existing().balance) &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')).data.type == 'TransferReceived' &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId + '_IN')).data.amount == (incoming().balance - existing().balance)
+          ) ||
+          // 3. Tournament entry fee deduction coupled atomically with Registration & EntryFee ledger record
+          (
+            isOwner(userId) &&
+            existing().status == 'Active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalCreditsSpent', 'lastTxId', 'lastTxAt', 'updatedAt']) &&
+            incoming().lastTxAt == request.time &&
+            isValidId(incoming().lastTxId) &&
+            incoming().balance >= 0 &&
+            incoming().balance < existing().balance &&
+            incoming().totalCreditsSpent == existing().totalCreditsSpent + (existing().balance - incoming().balance) &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.type == 'EntryFee' &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.amount == (existing().balance - incoming().balance) &&
+            existsAfter(/databases/$(database)/documents/registrations/$(getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.referenceId + '_' + userId)) &&
+            getAfter(/databases/$(database)/documents/registrations/$(getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.referenceId + '_' + userId)).data.entryFeePaid == (existing().balance - incoming().balance)
+          ) ||
+          // 4. Server-verified Admin operations (DemoCredit approval, Withdrawal approval, AdminCredit, Freeze, Tournament payouts/refunds)
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Unified immutable DNex Coins transactions ledger
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedEmail() &&
+        isValidId(txId) &&
+        isValidLedgerTransaction(incoming()) &&
+        incoming().id == txId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          // P2P Outgoing Debit
+          (
+            isOwner(incoming().userId) &&
+            incoming().type == 'TransferSent' &&
+            incoming().direction == 'debit' &&
+            incoming().status == 'Completed' &&
+            txId == incoming().txGroupId + '_OUT' &&
+            incoming().counterpartyId != request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxId == incoming().txGroupId &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().txGroupId + '_IN')) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().txGroupId + '_IN')).data.amount == incoming().amount
+          ) ||
+          // P2P Incoming Credit
+          (
+            incoming().userId != request.auth.uid &&
+            incoming().type == 'TransferReceived' &&
+            incoming().direction == 'credit' &&
+            incoming().status == 'Completed' &&
+            incoming().counterpartyId == request.auth.uid &&
+            txId == incoming().txGroupId + '_IN' &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().txGroupId + '_OUT')) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().txGroupId + '_OUT')).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().txGroupId + '_OUT')).data.amount == incoming().amount
+          ) ||
+          // Withdrawal Simulation Submission (Pending only, bound to withdrawal_requests doc)
+          (
+            isOwner(incoming().userId) &&
+            incoming().type == 'WithdrawalSim' &&
+            incoming().direction == 'debit' &&
+            incoming().status == 'Pending' &&
+            txId == incoming().referenceId &&
+            existsAfter(/databases/$(database)/documents/withdrawal_requests/$(incoming().referenceId)) &&
+            getAfter(/databases/$(database)/documents/withdrawal_requests/$(incoming().referenceId)).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/withdrawal_requests/$(incoming().referenceId)).data.amount == incoming().amount &&
+            getAfter(/databases/$(database)/documents/withdrawal_requests/$(incoming().referenceId)).data.status == 'Pending'
+          ) ||
+          // Tournament Entry Fee Deduction
+          (
+            isOwner(incoming().userId) &&
+            incoming().type == 'EntryFee' &&
+            incoming().direction == 'debit' &&
+            incoming().status == 'Completed' &&
+            txId == 'entry_' + incoming().referenceId + '_' + request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)).data.entryFeePaid == incoming().amount
+          ) ||
+          // Admin transactions (DemoCredit, Withdrawal approval/rejection, MatchReward, Refund, AdminCredit, AdminCorrection)
+          isAdmin()
+        );
+      allow update: if isVerifiedEmail() &&
+        isValidId(txId) &&
+        isValidLedgerTransaction(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().txGroupId == existing().txGroupId &&
+        incoming().idempotencyKey == existing().idempotencyKey &&
+        incoming().userId == existing().userId &&
+        incoming().type == existing().type &&
+        incoming().direction == existing().direction &&
+        incoming().amount == existing().amount &&
+        incoming().referenceId == existing().referenceId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().type == 'WithdrawalSim' &&
+        existing().status == 'Pending' && (
+          (
+            isOwner(existing().userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            incoming().status == 'Cancelled' &&
+            existsAfter(/databases/$(database)/documents/withdrawal_requests/$(existing().referenceId)) &&
+            getAfter(/databases/$(database)/documents/withdrawal_requests/$(existing().referenceId)).data.status == 'Cancelled'
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'balanceBefore', 'balanceAfter', 'description', 'updatedAt']) &&
+            incoming().status in ['Completed', 'Rejected', 'Cancelled']
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 2-minute Non-Payable Demo QR Payment Sessions
+    match /payment_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedEmail() &&
+        isValidId(sessionId) &&
+        isValidPaymentSession(incoming()) &&
+        incoming().id == sessionId &&
+        incoming().userId == request.auth.uid &&
+        !isUserBanned(request.auth.uid) &&
+        isWalletActive(request.auth.uid) &&
+        incoming().status == 'Active' &&
+        incoming().confirmedBy == '' &&
+        incoming().expiresAtMs >= request.time.toMillis() + 100000 &&
+        incoming().expiresAtMs <= request.time.toMillis() + 135000 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail() &&
+        isValidId(sessionId) &&
+        isValidPaymentSession(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().sessionCode == existing().sessionCode &&
+        incoming().transactionId == existing().transactionId &&
+        incoming().userId == existing().userId &&
+        incoming().amount == existing().amount &&
+        incoming().qrPayload == existing().qrPayload &&
+        incoming().expiresAtMs == existing().expiresAtMs &&
+        incoming().durationSeconds == existing().durationSeconds &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // User can submit for verification (before expiry) or mark expired
+          (
+            isOwner(existing().userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            existing().status in ['Active', 'PendingVerification'] && (
+              (incoming().status == 'PendingVerification' && existing().status == 'Active' && request.time.toMillis() <= existing().expiresAtMs) ||
+              (incoming().status == 'Expired')
+            )
+          ) ||
+          // Admin confirmation (strictly rejects expired or already confirmed sessions) or Admin rejection/expiry
+          (
+            isAdmin() && (
+              (
+                incoming().status == 'Confirmed' &&
+                existing().status in ['Active', 'PendingVerification'] &&
+                request.time.toMillis() <= existing().expiresAtMs &&
+                incoming().confirmedBy == request.auth.uid &&
+                existsAfter(/databases/$(database)/documents/transactions/$(existing().transactionId)) &&
+                getAfter(/databases/$(database)/documents/transactions/$(existing().transactionId)).data.type == 'DemoCredit' &&
+                getAfter(/databases/$(database)/documents/transactions/$(existing().transactionId)).data.amount == existing().amount
+              ) ||
+              (
+                incoming().status in ['Rejected', 'Expired'] &&
+                existing().status in ['Active', 'PendingVerification']
+              )
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(sessionId);
+    }
+
+    // Simulation-Only Withdrawal Requests (no real bank or UPI payout)
+    match /withdrawal_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedEmail() &&
+        isValidId(requestId) &&
+        isValidWithdrawalRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().userId == request.auth.uid &&
+        !isUserBanned(request.auth.uid) &&
+        isWalletActive(request.auth.uid) &&
+        exists(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance >= incoming().amount &&
+        incoming().status == 'Pending' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/transactions/$(requestId));
+      allow update: if isVerifiedEmail() &&
+        isValidId(requestId) &&
+        isValidWithdrawalRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().requestCode == existing().requestCode &&
+        incoming().userId == existing().userId &&
+        incoming().amount == existing().amount &&
+        incoming().testMobileNumber == existing().testMobileNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'Pending' && (
+          (
+            isOwner(existing().userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            incoming().status == 'Cancelled'
+          ) ||
+          (
+            isAdmin() &&
+            incoming().status in ['Approved', 'Rejected', 'Cancelled'] &&
+            incoming().reviewedBy == request.auth.uid
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Comprehensive Admin Audit Logs (Append-only)
+    match /admin_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(logId) &&
+        isValidAdminAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Security Events Telemetry (Append-only, Admin-readable)
+    match /security_events/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if isVerifiedEmail() &&
+        isValidId(eventId) &&
+        isValidSecurityEvent(incoming()) &&
+        incoming().id == eventId &&
+        (incoming().userId == request.auth.uid || isAdmin()) &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Non-PII Player Directory for exact UID recipient lookup (zero list access for non-admins)
+    match /player_directory/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create, update: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isValidPlayerDirectoryEntry(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedAt == request.time && (
+          (isOwner(userId) && (!exists(/databases/$(database)/documents/player_directory/$(userId)) || incoming().isBanned == existing().isBanned)) ||
+          isAdmin()
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Normalized Handle Index for Recipient Username/IGN lookup
+    match /usernames/{handleKey} {
+      allow get: if isValidId(handleKey) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isVerifiedEmail() &&
+        isValidId(handleKey) &&
+        isValidUsernameClaim(incoming()) &&
+        incoming().handleKey == handleKey &&
+        incoming().uid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail() &&
+        isValidId(handleKey) &&
+        isValidUsernameClaim(incoming()) &&
+        incoming().handleKey == handleKey &&
+        incoming().updatedAt == request.time &&
+        (existing().uid == request.auth.uid || isAdmin()) &&
+        incoming().uid == existing().uid;
+      allow delete: if isValidId(handleKey) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+    }
+
+    // Immutable admin wallet credit & balance correction audit log (legacy mirror)
     match /adminWalletLogs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isAdmin() &&

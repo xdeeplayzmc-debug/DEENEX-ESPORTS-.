@@ -43,6 +43,7 @@ export default function App() {
     dataLoading,
     isAdmin,
     announcements,
+    walletNotifications,
     activeMatchAlert,
     activeBroadcastAlert,
     dismissMatchReminder,
@@ -51,6 +52,9 @@ export default function App() {
     signInWithGoogle,
     authBusy,
   } = useArena();
+
+  const unreadWalletCount = walletNotifications.filter((n) => !n.read).length;
+  const totalAlertCount = announcements.length + unreadWalletCount;
 
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -193,6 +197,17 @@ export default function App() {
             })}
             <button
               type="button"
+              onClick={() => handleTabChange('wallet')}
+              className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'wallet'
+                  ? 'border-blue-500 text-white font-semibold'
+                  : 'border-transparent hover:text-white'
+              }`}
+            >
+              Wallet
+            </button>
+            <button
+              type="button"
               onClick={() => handleTabChange('guidelines')}
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'guidelines'
@@ -209,12 +224,12 @@ export default function App() {
               type="button"
               onClick={() => setNotificationsOpen(true)}
               className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
-              aria-label={`Notifications (${announcements.length})`}
+              aria-label={`Notifications (${totalAlertCount})`}
             >
               <Bell className="w-5 h-5" />
-              {announcements.length > 0 && (
+              {totalAlertCount > 0 && (
                 <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-[10px] font-mono font-bold text-white flex items-center justify-center">
-                  {Math.min(9, announcements.length)}
+                  {Math.min(9, totalAlertCount)}
                 </span>
               )}
             </button>
@@ -423,6 +438,13 @@ export default function App() {
               className="hover:text-slate-300 cursor-pointer"
             >
               Leaderboard
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('wallet')}
+              className="hover:text-slate-300 cursor-pointer"
+            >
+              DNex Wallet
             </button>
             <button
               type="button"

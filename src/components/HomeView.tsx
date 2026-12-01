@@ -249,7 +249,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               onClick={() => onJoinTournament(t)}
               className="w-full min-h-[40px] px-3 py-2 rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] cursor-pointer whitespace-nowrap"
             >
-              JOIN {t.entryFee === 0 ? 'FREE' : `· ${t.entryFee.toLocaleString()} COINS`}
+              JOIN {t.entryFee === 0 ? 'FREE' : `· ${t.entryFee.toLocaleString()} DNEX`}
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           )}
@@ -283,7 +283,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 : 'Welcome to DEENEX ESPORTS'}
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl">
-              Join free Solo, Duo, and Squad Free Fire tournaments, track live lobby countdowns, and win Virtual Coin rewards.
+              Join free Solo, Duo, and Squad Free Fire tournaments, track live lobby countdowns, and earn virtual DNex Coins (demo credits).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -307,7 +307,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <span>Wallet</span>
               {user && (
                 <span className="font-mono font-bold tabular-nums text-amber-200">
-                  · {walletBalance.toLocaleString()} Coins
+                  · {walletBalance.toLocaleString()} DNex Coins
                 </span>
               )}
             </button>

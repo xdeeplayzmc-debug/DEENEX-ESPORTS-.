@@ -21,13 +21,66 @@ export type WalletTxType =
   | 'AdminCredit'
   | 'AdminCorrection'
   | 'Prize'
-  | 'Adjustment';
+  | 'Adjustment'
+  | 'DemoCredit'
+  | 'TransferSent'
+  | 'TransferReceived'
+  | 'WithdrawalSim'
+  | 'WithdrawalRefund';
+
+export type LedgerTransactionType =
+  | 'DemoCredit'
+  | 'TransferSent'
+  | 'TransferReceived'
+  | 'WithdrawalSim'
+  | 'WithdrawalRefund'
+  | 'EntryFee'
+  | 'MatchReward'
+  | 'Refund'
+  | 'AdminCredit'
+  | 'AdminCorrection';
+
+export type LedgerTransactionStatus =
+  | 'Completed'
+  | 'Pending'
+  | 'Failed'
+  | 'Rejected'
+  | 'Cancelled'
+  | 'Expired';
+
+export type WalletStatus = 'Active' | 'Frozen';
+
+export type PaymentSessionStatus =
+  | 'Active'
+  | 'PendingVerification'
+  | 'Confirmed'
+  | 'Expired'
+  | 'Rejected';
+
+export type WithdrawalRequestStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'Rejected'
+  | 'Cancelled';
+
+export type SecurityEventType =
+  | 'DuplicateTransaction'
+  | 'ExpiredSession'
+  | 'RateLimitExceeded'
+  | 'NegativeBalanceAttempt'
+  | 'InvalidAmount'
+  | 'UnauthorizedAccess'
+  | 'SuspiciousActivity'
+  | 'RepeatedSessionSpam';
+
+export type SecuritySeverity = 'Low' | 'Medium' | 'High' | 'Critical';
 
 export type AdminWalletAction = 'AdminCredit' | 'AdminCorrection';
 
 export interface UserProfile {
   uid: string;
   displayName: string;
+  username?: string;
   ign: string;
   ffUid: string;
   photoURL: string;
@@ -38,6 +91,133 @@ export interface UserProfile {
   isBanned: boolean;
   createdAt?: Timestamp | unknown;
   updatedAt?: Timestamp | unknown;
+}
+
+export interface WalletAccount {
+  userId: string;
+  currency: 'DNex Coins';
+  balance: number;
+  totalCreditsReceived: number;
+  totalCreditsSpent: number;
+  status: WalletStatus;
+  lastTxId?: string;
+  lastTxAt?: Timestamp | unknown;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface LedgerTransaction {
+  id: string;
+  txGroupId: string;
+  idempotencyKey: string;
+  userId: string;
+  userName: string;
+  counterpartyId: string;
+  counterpartyName: string;
+  type: LedgerTransactionType;
+  direction: 'credit' | 'debit' | 'neutral';
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  status: LedgerTransactionStatus;
+  description: string;
+  sessionId: string;
+  referenceId: string;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface PaymentSession {
+  id: string;
+  sessionCode: string;
+  transactionId: string;
+  userId: string;
+  userName: string;
+  amount: number;
+  qrPayload: string;
+  status: PaymentSessionStatus;
+  expiresAtMs: number;
+  durationSeconds: number;
+  confirmedBy: string;
+  confirmedAt?: Timestamp | unknown;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface WithdrawalRequest {
+  id: string;
+  requestCode: string;
+  userId: string;
+  userName: string;
+  amount: number;
+  testMobileNumber: string;
+  status: WithdrawalRequestStatus;
+  simulationNote: string;
+  reviewedBy: string;
+  reviewedAt?: Timestamp | unknown;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  adminUid: string;
+  adminName: string;
+  targetUserId: string;
+  targetUserName: string;
+  action: string;
+  category: 'DemoCredit' | 'WithdrawalSim' | 'WalletAdjustment' | 'WalletStatus' | 'Security';
+  amount: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  referenceId: string;
+  note: string;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface SecurityEvent {
+  id: string;
+  userId: string;
+  userName: string;
+  eventType: SecurityEventType;
+  severity: SecuritySeverity;
+  reason: string;
+  referenceId: string;
+  amountAttempted: number;
+  blocked: boolean;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface PlayerDirectoryEntry {
+  uid: string;
+  username: string;
+  ign: string;
+  displayName: string;
+  photoURL: string;
+  isBanned: boolean;
+  updatedAt?: Timestamp | unknown;
+}
+
+export type WalletNotificationCategory =
+  | 'demo_credit_added'
+  | 'payment_sent'
+  | 'payment_received'
+  | 'payment_failed'
+  | 'withdrawal_submitted'
+  | 'withdrawal_approved'
+  | 'withdrawal_rejected'
+  | 'qr_expired'
+  | 'security_warning';
+
+export interface UserWalletNotification {
+  id: string;
+  userId: string;
+  category: WalletNotificationCategory;
+  title: string;
+  message: string;
+  referenceId: string;
+  read: boolean;
+  createdAt?: Timestamp | unknown;
 }
 
 export interface WalletTransaction {

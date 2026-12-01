@@ -53,7 +53,7 @@ export function useWalletEntryCheck(
     if (isPaidTournament && walletBalance < entryFee) {
       return {
         ok: false,
-        reason: `Insufficient Virtual Coins. You need ${entryFee.toLocaleString()} Coins to join (current balance: ${walletBalance.toLocaleString()} Coins).`,
+        reason: `Insufficient DNex Coins. You need ${entryFee.toLocaleString()} DNex Coins to join (current balance: ${walletBalance.toLocaleString()} DNex Coins).`,
       };
     }
     return { ok: true, reason: null };
@@ -583,17 +583,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                         <div className="space-y-0.5">
                           <p className="font-semibold">
                             {!isPaidTournament
-                              ? `Free Entry Tournament · Your Wallet: ${walletBalance.toLocaleString()} Coins`
+                              ? `Free Entry Tournament · Your Wallet: ${walletBalance.toLocaleString()} DNex Coins`
                               : insufficientBalance
-                                ? `Insufficient Virtual Coins (Need ${entryFee.toLocaleString()} Coins · Wallet: ${walletBalance.toLocaleString()} Coins)`
-                                : `Coin Entry Ready: ${walletBalance.toLocaleString()} Coins available`}
+                                ? `Insufficient DNex Coins (Need ${entryFee.toLocaleString()} DNex · Wallet: ${walletBalance.toLocaleString()} DNex)`
+                                : `DNex Coins Ready: ${walletBalance.toLocaleString()} DNex available`}
                           </p>
                           <p className="text-[11px] opacity-90">
                             {!isPaidTournament
-                              ? 'No coins required to join. Win matches to earn Virtual Coins into your wallet.'
+                              ? 'No DNex Coins required to join. Win matches to earn virtual DNex Coins into your wallet.'
                               : insufficientBalance
-                                ? `You need ${shortfall.toLocaleString()} more Virtual Coins. Win free tournaments or contact an admin to receive coins.`
-                                : `${entryFee.toLocaleString()} Coins will be deducted only after registration succeeds (remaining: ${remainingBalance.toLocaleString()} Coins).`}
+                                ? `You need ${shortfall.toLocaleString()} more DNex Coins. Use Add DNex Coins (Demo) in Wallet or win free tournaments.`
+                                : `${entryFee.toLocaleString()} DNex Coins will be deducted only after registration succeeds (remaining: ${remainingBalance.toLocaleString()} DNex).`}
                           </p>
                         </div>
                       </div>

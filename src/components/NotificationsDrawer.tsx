@@ -1,13 +1,55 @@
 import React from 'react';
-import { Bell, BellRing, CheckCircle2, Clock, Megaphone, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Bell,
+  BellRing,
+  CheckCheck,
+  CheckCircle2,
+  Clock,
+  Coins,
+  Megaphone,
+  ShieldAlert,
+  TimerOff,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
-import { Announcement } from '../types';
+import { Announcement, UserWalletNotification, WalletNotificationCategory } from '../types';
 
 interface NotificationsDrawerProps {
   open: boolean;
   onClose: () => void;
   announcements: Announcement[];
   onGoToLobby: (tournamentId: string) => void;
+}
+
+function getWalletNotifMeta(category: WalletNotificationCategory): {
+  icon: React.ComponentType<{ className?: string }>;
+  accent: string;
+} {
+  switch (category) {
+    case 'demo_credit_added':
+      return { icon: Coins, accent: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+    case 'payment_received':
+      return { icon: ArrowDownLeft, accent: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+    case 'payment_sent':
+      return { icon: ArrowUpRight, accent: 'text-blue-400 bg-blue-500/15 border-blue-500/30' };
+    case 'payment_failed':
+      return { icon: XCircle, accent: 'text-red-400 bg-red-500/15 border-red-500/30' };
+    case 'withdrawal_submitted':
+      return { icon: Clock, accent: 'text-amber-400 bg-amber-500/15 border-amber-500/30' };
+    case 'withdrawal_approved':
+      return { icon: CheckCircle2, accent: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' };
+    case 'withdrawal_rejected':
+      return { icon: AlertTriangle, accent: 'text-red-400 bg-red-500/15 border-red-500/30' };
+    case 'qr_expired':
+      return { icon: TimerOff, accent: 'text-amber-400 bg-amber-500/15 border-amber-500/30' };
+    case 'security_warning':
+    default:
+      return { icon: ShieldAlert, accent: 'text-red-400 bg-red-500/15 border-red-500/30' };
+  }
 }
 
 export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
@@ -19,17 +61,21 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
   const {
     user,
     matchReminders,
+    walletNotifications,
     pushPermission,
     notificationPref,
     enablePushReminders,
     sendTestPushReminder,
     dismissMatchReminder,
+    markWalletNotificationRead,
+    markAllWalletNotificationsRead,
   } = useArena();
 
   if (!open) return null;
 
   const isPushEnabled =
     pushPermission === 'granted' && (notificationPref ? notificationPref.pushEnabled : true);
+  const unreadWalletCount = walletNotifications.filter((n) => !n.read).length;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -40,7 +86,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
       />
       <aside
         className="relative z-10 w-full max-w-md bg-[#0B0E17] border-l border-slate-800/80 h-full flex flex-col shadow-2xl"
-        aria-label="Tournament Notifications"
+        aria-label="Tournament and Wallet Notifications"
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800/80">
           <div className="flex items-center gap-2.5">
@@ -60,6 +106,80 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
+          {/* Wallet & Security Notifications (Module 9) */}
+          {user && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
+                  DNex Coins &amp; Security Alerts ({unreadWalletCount} unread)
+                </h3>
+                {unreadWalletCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void markAllWalletNotificationsRead()}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-blue-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    Mark all read
+                  </button>
+                )}
+              </div>
+
+              {walletNotifications.length === 0 ? (
+                <div className="p-4 rounded-2xl bg-[#111524] border border-slate-800/90 text-xs text-slate-400">
+                  No DNex Coins wallet alerts yet. Demo credits, transfers, withdrawal simulations, QR expiries, and security notices appear here automatically.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {walletNotifications.slice(0, 15).map((item: UserWalletNotification) => {
+                    const meta = getWalletNotifMeta(item.category);
+                    const Icon = meta.icon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (!item.read) {
+                            void markWalletNotificationRead(item.id);
+                          }
+                        }}
+                        className={`w-full text-left p-3.5 rounded-2xl border transition-colors cursor-pointer flex items-start gap-3 ${
+                          item.read
+                            ? 'bg-[#0F1320]/60 border-slate-800/70 opacity-80'
+                            : 'bg-[#111524] border-blue-500/35 hover:border-blue-400/50'
+                        }`}
+                      >
+                        <div
+                          className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${meta.accent}`}
+                        >
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {item.title}
+                            </p>
+                            {!item.read && (
+                              <span className="text-[10px] font-semibold text-blue-300 shrink-0">
+                                New
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-300 leading-relaxed">{item.message}</p>
+                          {item.referenceId && (
+                            <p className="text-[10px] font-mono text-slate-500 truncate pt-0.5">
+                              Ref: {item.referenceId}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* 5-Minute Match Reminder Status */}
           {user && (
             <section className="bg-[#111524] border border-blue-500/30 rounded-2xl p-4 space-y-3">

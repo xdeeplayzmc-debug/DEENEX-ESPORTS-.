@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
   ArrowUpRight,
@@ -14,18 +15,24 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FileSearch,
   KeyRound,
   LayoutDashboard,
+  Lock,
   Megaphone,
   Pencil,
   Play,
   Plus,
+  QrCode,
   Search,
   Shield,
+  ShieldAlert,
+  Smartphone,
   Square,
   Swords,
   Trash2,
   Trophy,
+  Unlock,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -33,14 +40,20 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS, BANNER_PRESETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
 import {
+  AdminAuditLog,
   AdminWalletAction,
   AdminWalletLog,
   KillRewardEntry,
+  LedgerTransaction,
+  PaymentSession,
   PayoutStatus,
+  SecurityEvent,
   Tournament,
   TournamentMode,
   TournamentStatus,
+  WalletAccount,
   WinnerPlacement,
+  WithdrawalRequest,
 } from '../types';
 
 interface AdminDashboardViewProps {
@@ -52,6 +65,7 @@ interface AdminDashboardViewProps {
 type AdminSection =
   | 'overview'
   | 'wallets'
+  | 'security'
   | 'tournaments'
   | 'rooms'
   | 'announcements'
@@ -104,12 +118,22 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     tournaments,
     allRegistrations,
     adminWalletLogs,
+    adminAuditLogs,
+    securityEvents,
+    allWallets,
+    allLedgerTransactions,
+    allPaymentSessions,
+    allWithdrawalRequests,
     allUsers,
     adminUids,
     results,
     announcements,
     signInWithGoogle,
     adminUpdatePlayerCoins,
+    adminConfirmDemoSession,
+    adminRejectDemoSession,
+    adminProcessWithdrawal,
+    adminToggleWalletFreeze,
     deletePlayerAccount,
     saveTournament,
     deleteTournament,
@@ -226,6 +250,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [creditNote, setCreditNote] = useState('Admin Coin Credit');
   const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
   const [removingUid, setRemovingUid] = useState<string | null>(null);
+  const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const [busyWithdrawalId, setBusyWithdrawalId] = useState<string | null>(null);
+  const [busyFreezeUid, setBusyFreezeUid] = useState<string | null>(null);
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [sessionFilter, setSessionFilter] = useState<'pending' | 'expired' | 'all'>('pending');
 
   const totalJoinedEntries = useMemo(
     () => allRegistrations.filter((r) => r.status !== 'Rejected').length,
@@ -235,10 +264,65 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     () => tournaments.reduce((acc, t) => acc + (t.prizePool || 0), 0),
     [tournaments],
   );
+  const walletByUserId = useMemo(() => {
+    const map = new Map<string, WalletAccount>();
+    for (const w of allWallets) {
+      map.set(w.userId, w);
+    }
+    return map;
+  }, [allWallets]);
   const totalCirculatingCoins = useMemo(
-    () => allUsers.reduce((acc, u) => acc + (typeof u.walletBalance === 'number' ? u.walletBalance : 0), 0),
-    [allUsers],
+    () =>
+      allUsers.reduce((acc, u) => {
+        const w = walletByUserId.get(u.uid);
+        const bal = typeof w?.balance === 'number' ? w.balance : typeof u.walletBalance === 'number' ? u.walletBalance : 0;
+        return acc + bal;
+      }, 0),
+    [allUsers, walletByUserId],
   );
+  const frozenWalletsCount = useMemo(
+    () => allWallets.filter((w) => w.status === 'Frozen').length,
+    [allWallets],
+  );
+  const pendingDemoSessions = useMemo(
+    () =>
+      allPaymentSessions.filter(
+        (s) =>
+          (s.status === 'PendingVerification' || s.status === 'Active') &&
+          Date.now() <= s.expiresAtMs,
+      ),
+    [allPaymentSessions],
+  );
+  const expiredDemoSessions = useMemo(
+    () =>
+      allPaymentSessions.filter(
+        (s) =>
+          s.status === 'Expired' ||
+          ((s.status === 'Active' || s.status === 'PendingVerification') && Date.now() > s.expiresAtMs),
+      ),
+    [allPaymentSessions],
+  );
+  const filteredDemoSessions = useMemo(() => {
+    if (sessionFilter === 'pending') return pendingDemoSessions;
+    if (sessionFilter === 'expired') return expiredDemoSessions;
+    return allPaymentSessions;
+  }, [sessionFilter, pendingDemoSessions, expiredDemoSessions, allPaymentSessions]);
+  const pendingWithdrawalsCount = useMemo(
+    () => allWithdrawalRequests.filter((w) => w.status === 'Pending').length,
+    [allWithdrawalRequests],
+  );
+  const filteredAdminLedger = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    if (!q) return allLedgerTransactions;
+    return allLedgerTransactions.filter(
+      (tx: LedgerTransaction) =>
+        tx.id.toLowerCase().includes(q) ||
+        tx.txGroupId.toLowerCase().includes(q) ||
+        tx.userId.toLowerCase().includes(q) ||
+        tx.userName.toLowerCase().includes(q) ||
+        tx.description.toLowerCase().includes(q),
+    );
+  }, [allLedgerTransactions, ledgerSearch]);
   const walletDirectoryUsers = useMemo(() => {
     const q = walletSearch.trim().toLowerCase();
     const list = q
@@ -246,7 +330,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           (u) =>
             u.displayName.toLowerCase().includes(q) ||
             u.ign.toLowerCase().includes(q) ||
-            u.ffUid.includes(q),
+            (u.username || '').toLowerCase().includes(q) ||
+            u.ffUid.includes(q) ||
+            u.uid.toLowerCase().includes(q),
         )
       : allUsers;
     return list;
@@ -762,7 +848,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { key: 'overview', label: 'Overview', icon: LayoutDashboard },
     { key: 'tournaments', label: `Tournaments (${tournaments.length})`, icon: Swords },
     { key: 'rooms', label: 'Room ID & Pass', icon: KeyRound },
-    { key: 'wallets', label: 'Wallet Management', icon: Wallet },
+    { key: 'wallets', label: `DNex Wallets (${pendingDemoSessions.length + pendingWithdrawalsCount})`, icon: Wallet },
+    { key: 'security', label: `Security & Audit (${securityEvents.length})`, icon: ShieldAlert },
     { key: 'announcements', label: 'Notifications', icon: BellRing },
     { key: 'results', label: 'Results & Rewards', icon: Trophy },
     { key: 'users', label: `Users (${allUsers.length})`, icon: Users },
@@ -1012,24 +1099,252 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* SECTION: VIRTUAL COIN WALLET MANAGEMENT */}
       {section === 'wallets' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-[#0D101B] border border-amber-500/35 rounded-2xl p-5">
-              <p className="text-xs text-amber-300">Total Circulating Coins</p>
+              <p className="text-xs text-amber-300">Total Circulating DNex</p>
               <p className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums mt-1">
-                {totalCirculatingCoins.toLocaleString()} Coins
+                {totalCirculatingCoins.toLocaleString()}
+              </p>
+            </div>
+            <div className="bg-[#0D101B] border border-blue-500/35 rounded-2xl p-5">
+              <p className="text-xs text-blue-300">Pending Demo QR</p>
+              <p className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums mt-1">
+                {pendingDemoSessions.length}
               </p>
             </div>
             <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">Active Player Wallets</p>
-              <p className="font-mono text-2xl sm:text-3xl font-bold text-blue-300 tabular-nums mt-1">
-                {allUsers.length}
-              </p>
-            </div>
-            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
-              <p className="text-xs text-slate-400">Admin Coin Audit Logs</p>
+              <p className="text-xs text-slate-400">Pending Withdrawals</p>
               <p className="font-mono text-2xl sm:text-3xl font-bold text-violet-300 tabular-nums mt-1">
-                {adminWalletLogs.length}
+                {pendingWithdrawalsCount}
               </p>
+            </div>
+            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5">
+              <p className="text-xs text-slate-400">Frozen Wallets</p>
+              <p className="font-mono text-2xl sm:text-3xl font-bold text-red-300 tabular-nums mt-1">
+                {frozenWalletsCount}
+              </p>
+            </div>
+          </div>
+
+          {/* Pending Demo QR & Simulated Withdrawal Queues */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Demo QR Verification Queue + Expired Sessions */}
+            <div className="lg:col-span-6 bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <QrCode className="w-5 h-5 text-blue-400" />
+                  <h2 className="font-display text-xl font-bold text-white">
+                    Demo QR Credit Requests
+                  </h2>
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-[#070910] border border-slate-800 rounded-xl">
+                  {(
+                    [
+                      { key: 'pending', label: `Queue (${pendingDemoSessions.length})` },
+                      { key: 'expired', label: `Expired (${expiredDemoSessions.length})` },
+                      { key: 'all', label: `All (${allPaymentSessions.length})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setSessionFilter(f.key)}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                        sessionFilter === f.key
+                          ? 'bg-slate-800 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredDemoSessions.length === 0 ? (
+                <div className="p-6 rounded-xl bg-[#070910] border border-slate-800/80 text-center text-xs text-slate-400">
+                  No demo QR sessions in this view.
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                  {filteredDemoSessions.map((sess: PaymentSession) => {
+                    const isExpiredNow =
+                      sess.status === 'Expired' ||
+                      ((sess.status === 'Active' || sess.status === 'PendingVerification') &&
+                        Date.now() > sess.expiresAtMs);
+                    const canVerify =
+                      (sess.status === 'Active' || sess.status === 'PendingVerification') &&
+                      !isExpiredNow;
+                    const busy = busySessionId === sess.id;
+                    return (
+                      <div
+                        key={sess.id}
+                        className="p-3.5 rounded-xl bg-[#070910] border border-slate-800/90 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">
+                              {sess.userName} ·{' '}
+                              <span className="font-mono text-amber-300">
+                                +{sess.amount.toLocaleString()} DNex
+                              </span>
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-400 truncate">
+                              {sess.sessionCode} · TX {sess.transactionId}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                              sess.status === 'Confirmed'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : isExpiredNow
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : sess.status === 'Rejected'
+                                    ? 'bg-red-500/15 text-red-300'
+                                    : 'bg-blue-500/15 text-blue-300'
+                            }`}
+                          >
+                            {isExpiredNow && sess.status !== 'Confirmed' && sess.status !== 'Rejected'
+                              ? 'Expired'
+                              : sess.status}
+                          </span>
+                        </div>
+                        {canVerify && (
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusySessionId(sess.id);
+                                try {
+                                  await adminConfirmDemoSession(sess.id);
+                                } catch (err) {
+                                  showToast(
+                                    err instanceof Error ? err.message : 'Unable to confirm session.',
+                                    'error',
+                                  );
+                                } finally {
+                                  setBusySessionId(null);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              {busy ? 'Confirming...' : 'Confirm & Credit (Demo)'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusySessionId(sess.id);
+                                try {
+                                  await adminRejectDemoSession(sess.id);
+                                } finally {
+                                  setBusySessionId(null);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Simulated Withdrawal Requests Queue */}
+            <div className="lg:col-span-6 bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-5 h-5 text-amber-400" />
+                  <h2 className="font-display text-xl font-bold text-white">
+                    Withdrawal Simulations ({allWithdrawalRequests.length})
+                  </h2>
+                </div>
+                <span className="text-[11px] text-slate-400">Demo Only</span>
+              </div>
+
+              {allWithdrawalRequests.length === 0 ? (
+                <div className="p-6 rounded-xl bg-[#070910] border border-slate-800/80 text-center text-xs text-slate-400">
+                  No simulated withdrawal requests submitted yet.
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                  {allWithdrawalRequests.map((req: WithdrawalRequest) => {
+                    const busy = busyWithdrawalId === req.id;
+                    return (
+                      <div
+                        key={req.id}
+                        className="p-3.5 rounded-xl bg-[#070910] border border-slate-800/90 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">
+                              {req.userName} ·{' '}
+                              <span className="font-mono text-amber-300">
+                                {req.amount.toLocaleString()} DNex Coins
+                              </span>
+                            </p>
+                            <p className="font-mono text-[11px] text-slate-400">
+                              {req.requestCode} · TEST Mobile: {req.testMobileNumber}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                              req.status === 'Approved'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : req.status === 'Pending'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : req.status === 'Rejected'
+                                    ? 'bg-red-500/15 text-red-300'
+                                    : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {req.status === 'Approved' ? 'Approved (demo only)' : req.status}
+                          </span>
+                        </div>
+                        {req.status === 'Pending' && (
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusyWithdrawalId(req.id);
+                                try {
+                                  await adminProcessWithdrawal(req.id, 'Approved');
+                                } finally {
+                                  setBusyWithdrawalId(null);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Approve (Demo Only)
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusyWithdrawalId(req.id);
+                                try {
+                                  await adminProcessWithdrawal(req.id, 'Rejected');
+                                } finally {
+                                  setBusyWithdrawalId(null);
+                                }
+                              }}
+                              className="min-h-[34px] px-3 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Reject &amp; Refund
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1042,11 +1357,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               <div className="flex items-center gap-2">
                 <Coins className="w-5 h-5 text-amber-400" />
                 <h2 className="font-display text-xl font-bold text-white">
-                  Credit or Correct Player Coins
+                  Credit or Correct Player DNex Coins
                 </h2>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Safely credit bonus Virtual Coins or apply a negative-safe balance correction. Every adjustment is permanently recorded in the audit log and the player&apos;s transaction history.
+                Safely credit bonus DNex Coins or apply a negative-safe balance correction. Every adjustment is permanently recorded in audit logs and the player&apos;s transaction ledger.
               </p>
 
               <div className="space-y-3">
@@ -1063,7 +1378,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                     <option value="">-- Choose Registered Player --</option>
                     {allUsers.map((u) => (
                       <option key={u.uid} value={u.uid}>
-                        {u.ign || u.displayName} ({(u.walletBalance ?? 0).toLocaleString()} Coins)
+                        {u.ign || u.displayName} ({(u.walletBalance ?? 0).toLocaleString()} DNex)
                         {u.ffUid ? ` · UID ${u.ffUid}` : ''}
                       </option>
                     ))}
@@ -1074,7 +1389,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   <div className="p-3 rounded-xl bg-[#070910] border border-slate-800 flex items-center justify-between text-xs">
                     <span className="text-slate-400">Current Balance</span>
                     <span className="font-mono font-bold text-amber-300 tabular-nums">
-                      {(selectedWalletUser.walletBalance ?? 0).toLocaleString()} Coins
+                      {(selectedWalletUser.walletBalance ?? 0).toLocaleString()} DNex Coins
                     </span>
                   </div>
                 )}
@@ -1116,7 +1431,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Coin Amount
+                    DNex Coin Amount
                   </label>
                   <input
                     type="number"
@@ -1155,12 +1470,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 {walletBusy
                   ? 'Updating Wallet...'
                   : walletAction === 'AdminCredit'
-                    ? `Credit +${Math.max(0, Math.trunc(Number(walletAmount) || 0)).toLocaleString()} Coins`
-                    : `Deduct -${Math.max(0, Math.trunc(Number(walletAmount) || 0)).toLocaleString()} Coins`}
+                    ? `Credit +${Math.max(0, Math.trunc(Number(walletAmount) || 0)).toLocaleString()} DNex Coins`
+                    : `Deduct -${Math.max(0, Math.trunc(Number(walletAmount) || 0)).toLocaleString()} DNex Coins`}
               </button>
             </form>
 
-            {/* Player Wallets Directory */}
+            {/* Player Wallets Directory with Freeze/Unfreeze */}
             <div className="lg:col-span-7 bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
@@ -1173,15 +1488,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   type="text"
                   value={walletSearch}
                   onChange={(e) => setWalletSearch(e.target.value)}
-                  placeholder="Search player IGN, name, or UID..."
+                  placeholder="Search player IGN, @username, or UID..."
                   className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#070910] border border-slate-800 text-xs text-white sm:w-64"
                 />
               </div>
 
-              <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+              <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
                 {walletDirectoryUsers.map((u) => {
                   const isSelfUser = u.uid === user.uid;
                   const isConfirming = confirmRemoveUid === u.uid;
+                  const wDoc = walletByUserId.get(u.uid);
+                  const wBal = typeof wDoc?.balance === 'number' ? wDoc.balance : (u.walletBalance ?? 0);
+                  const wFrozen = wDoc?.status === 'Frozen';
+                  const freezeBusy = busyFreezeUid === u.uid;
                   return (
                     <div
                       key={u.uid}
@@ -1190,17 +1509,25 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       <div className="min-w-0 space-y-0.5">
                         <p className="text-sm font-semibold text-white truncate">
                           {u.ign || u.displayName}{' '}
-                          {u.ign && u.displayName && u.ign !== u.displayName ? (
-                            <span className="text-xs font-normal text-slate-400">
-                              ({u.displayName})
+                          {u.username ? (
+                            <span className="text-xs font-mono font-normal text-blue-300">
+                              @{u.username}
                             </span>
-                          ) : null}
+                          ) : null}{' '}
+                          {wFrozen && (
+                            <span className="text-xs font-semibold text-red-400">· FROZEN</span>
+                          )}
                         </p>
                         <p className="text-xs font-mono text-slate-400 tabular-nums">
                           Balance:{' '}
                           <span className="text-amber-300 font-bold">
-                            {(u.walletBalance ?? 0).toLocaleString()} Coins
+                            {wBal.toLocaleString()} DNex
                           </span>{' '}
+                          {wDoc ? (
+                            <>
+                              · +{wDoc.totalCreditsReceived.toLocaleString()} / -{wDoc.totalCreditsSpent.toLocaleString()}
+                            </>
+                          ) : null}{' '}
                           · UID: {u.ffUid || 'Unlinked'}
                         </p>
                       </div>
@@ -1228,6 +1555,28 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                         >
                           - Correct
                         </button>
+                        {!isSelfUser && (
+                          <button
+                            type="button"
+                            disabled={freezeBusy}
+                            onClick={async () => {
+                              setBusyFreezeUid(u.uid);
+                              try {
+                                await adminToggleWalletFreeze(u.uid, wFrozen ? 'Active' : 'Frozen');
+                              } finally {
+                                setBusyFreezeUid(null);
+                              }
+                            }}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                              wFrozen
+                                ? 'bg-blue-500/15 border-blue-500/35 text-blue-200'
+                                : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {wFrozen ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                            {wFrozen ? 'Unfreeze' : 'Freeze'}
+                          </button>
+                        )}
                         {!isSelfUser &&
                           (isConfirming ? (
                             <div className="flex items-center gap-1">
@@ -1353,10 +1702,197 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           }`}
                         >
                           {isCredit ? '+' : '-'}
-                          {log.amount.toLocaleString()} Coins
+                          {log.amount.toLocaleString()} DNex Coins
                         </p>
                         <p className="text-[11px] font-mono text-slate-400 tabular-nums">
-                          {log.balanceBefore.toLocaleString()} → {log.balanceAfter.toLocaleString()} Coins
+                          {log.balanceBefore.toLocaleString()} → {log.balanceAfter.toLocaleString()} DNex
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION: SECURITY EVENTS, ALL LEDGER TRANSACTIONS & AUDIT LOGS (MODULE 6) */}
+      {section === 'security' && (
+        <div className="space-y-6">
+          {/* Suspicious Activity & Blocked Attempts */}
+          <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-red-400" />
+                <h2 className="font-display text-xl font-bold text-white">
+                  Security Events &amp; Blocked Duplicate Attempts ({securityEvents.length})
+                </h2>
+              </div>
+              <span className="text-xs text-slate-400">
+                Tracks duplicate transactions, negative-balance blocks, expired sessions &amp; spam
+              </span>
+            </div>
+
+            {securityEvents.length === 0 ? (
+              <div className="p-6 rounded-xl bg-[#070910] border border-slate-800/80 text-center text-xs text-slate-400">
+                No security warnings or blocked attempts recorded yet.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {securityEvents.map((ev: SecurityEvent) => {
+                  const { dateStr, timeStr } = formatLogDateTime(ev.createdAt);
+                  return (
+                    <div
+                      key={ev.id}
+                      className="p-3.5 rounded-xl bg-[#070910] border border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-semibold text-red-300">{ev.eventType}</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="font-mono text-amber-300">{ev.severity}</span>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-400">
+                            {dateStr} {timeStr}
+                          </span>
+                        </div>
+                        <p className="text-white font-semibold truncate">
+                          {ev.userName} ({ev.userId})
+                        </p>
+                        <p className="text-slate-400">{ev.reason}</p>
+                      </div>
+                      <div className="shrink-0 font-mono text-right">
+                        <span className="text-slate-300">
+                          {ev.amountAttempted > 0
+                            ? `${ev.amountAttempted.toLocaleString()} DNex`
+                            : 'Session/Access'}
+                        </span>
+                        <p className="text-[10px] text-emerald-400">
+                          {ev.blocked ? 'BLOCKED' : 'LOGGED'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* All Platform Ledger Transactions */}
+          <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FileSearch className="w-5 h-5 text-blue-400" />
+                <h2 className="font-display text-xl font-bold text-white">
+                  All Ledger Transactions ({filteredAdminLedger.length})
+                </h2>
+              </div>
+              <input
+                type="text"
+                value={ledgerSearch}
+                onChange={(e) => setLedgerSearch(e.target.value)}
+                placeholder="Search TX ID, User ID, or note..."
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#070910] border border-slate-800 text-xs text-white sm:w-72"
+              />
+            </div>
+
+            {filteredAdminLedger.length === 0 ? (
+              <div className="p-6 rounded-xl bg-[#070910] border border-slate-800/80 text-center text-xs text-slate-400">
+                No ledger transactions match this query.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-800/80 bg-[#070910]">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800/80 text-slate-400">
+                      <th className="py-2.5 px-3 font-semibold">TX ID</th>
+                      <th className="py-2.5 px-3 font-semibold">User</th>
+                      <th className="py-2.5 px-3 font-semibold">Type / Description</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Amount</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {filteredAdminLedger.slice(0, 60).map((tx: LedgerTransaction) => (
+                      <tr key={tx.id} className="hover:bg-[#0D101B]">
+                        <td className="py-2.5 px-3 font-mono text-blue-300 whitespace-nowrap">
+                          {tx.id}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <p className="font-semibold text-white">{tx.userName}</p>
+                          <p className="font-mono text-[10px] text-slate-400">{tx.userId}</p>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <p className="text-slate-200 font-semibold">{tx.type}</p>
+                          <p className="text-[11px] text-slate-400 truncate max-w-xs">
+                            {tx.description}
+                          </p>
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
+                            tx.direction === 'debit' ? 'text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {tx.direction === 'debit' ? '-' : '+'}
+                          {tx.amount.toLocaleString()} DNex
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <span className="text-slate-200 font-semibold">{tx.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Complete Admin Audit Logs */}
+          <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-violet-400" />
+                <h2 className="font-display text-xl font-bold text-white">
+                  Complete Audit Logs ({adminAuditLogs.length})
+                </h2>
+              </div>
+            </div>
+
+            {adminAuditLogs.length === 0 ? (
+              <div className="p-6 rounded-xl bg-[#070910] border border-slate-800/80 text-center text-xs text-slate-400">
+                No administrative audit logs recorded yet.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {adminAuditLogs.map((log: AdminAuditLog) => {
+                  const { dateStr, timeStr } = formatLogDateTime(log.createdAt);
+                  return (
+                    <div
+                      key={log.id}
+                      className="p-3 rounded-xl bg-[#070910] border border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-[11px] text-slate-400">
+                          <span className="text-blue-300 font-semibold">{log.category}</span>
+                          {' · '}
+                          <span className="font-mono">{log.action}</span>
+                          {' · '}
+                          <span>
+                            {dateStr} {timeStr}
+                          </span>
+                        </p>
+                        <p className="text-white font-semibold truncate">
+                          Admin: {log.adminName} → Target: {log.targetUserName}
+                        </p>
+                        <p className="text-slate-400 truncate">{log.note}</p>
+                      </div>
+                      <div className="text-right font-mono shrink-0">
+                        <p className="text-amber-300 font-semibold tabular-nums">
+                          {log.amount.toLocaleString()} DNex
+                        </p>
+                        <p className="text-[10px] text-slate-400 tabular-nums">
+                          {log.balanceBefore} → {log.balanceAfter}
                         </p>
                       </div>
                     </div>
