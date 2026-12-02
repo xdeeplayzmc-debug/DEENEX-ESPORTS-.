@@ -13,6 +13,7 @@ import {
   Clock,
   Coins,
   Copy,
+  Crown,
   Eye,
   EyeOff,
   FileSearch,
@@ -39,6 +40,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS, BANNER_PRESETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
+import { AdminRanksPanel } from './AdminRanksPanel';
 import {
   AdminAuditLog,
   AdminWalletAction,
@@ -70,6 +72,7 @@ type AdminSection =
   | 'rooms'
   | 'announcements'
   | 'results'
+  | 'ranks'
   | 'users';
 
 function formatLogDateTime(ts: unknown): { dateStr: string; timeStr: string } {
@@ -852,6 +855,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { key: 'security', label: `Security & Audit (${securityEvents.length})`, icon: ShieldAlert },
     { key: 'announcements', label: 'Notifications', icon: BellRing },
     { key: 'results', label: 'Results & Rewards', icon: Trophy },
+    { key: 'ranks', label: 'Ranks & Seasons', icon: Crown },
     { key: 'users', label: `Users (${allUsers.length})`, icon: Users },
   ];
 
@@ -3567,6 +3571,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         </div>
       )}
+
+      {section === 'ranks' && <AdminRanksPanel />}
         </motion.div>
       </AnimatePresence>
     </div>

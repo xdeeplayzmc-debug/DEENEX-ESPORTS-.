@@ -41,10 +41,25 @@ npm run build
 firebase deploy --only functions
 ```
 
-## 5. Running Automated Security & Wallet Tests
+## 5. Running Automated Security, Wallet & Rank Tests
 
-The 12 automated security scenarios (duplicate transactions, unauthorized wallet modifications, negative balance prevention, invalid amounts, expired QR sessions, QR spam rate-limiting, unauthorized withdrawals, admin auth, cross-user isolation, simultaneous race transfers, double-credit prevention, and immutable status checks) run via:
+The automated wallet security and competitive Rank System suites (`walletSecurity.test.ts` + `rankSystem.test.ts` covering all 10 rank thresholds, `V..I` divisions, Top-100 `DEENEX LEGEND` cap & eligibility, idempotency anti-duplication, disputed/invalidated locks, non-admin write blocks, and season soft resets) run via:
 
 ```bash
 npm test
 ```
+
+## 6. Competitive Rank System (`DeeNex Rating / DR`)
+
+- **10 Tiers**: `IRON` (0–499), `BRONZE` (500–999), `SILVER` (1000–1499), `GOLD` (1500–1999), `PLATINUM` (2000–2499), `DIAMOND` (2500–2999), `MASTER` (3000–3499), `GRANDMASTER` (3500–3999), `CHALLENGER` (4000–4499) with divisions `V, IV, III, II, I`, plus `DEENEX_LEGEND` strictly capped to the Top 100 eligible active players (`>= 4500 DR`, `>= 3` verified tournaments, recent match activity).
+- **Rank Collections**:
+  - `rank_config`: Global configurable DR deltas, Legend eligibility criteria, and soft-reset ratio.
+  - `rank_profiles`: Player competitive ratings, lifetime/seasonal records, highest rank, Top-100 standing, and unlocked cosmetic frames/nameplates/badges.
+  - `rating_history` & `rank_history`: Immutable verified DR ledger with deterministic `idempotencyKey` and rank-promotion milestones.
+  - `match_verifications`: Per-tournament verification status (`Pending`, `Verified`, `Disputed`, `Invalidated`) preventing DR issuance until resolved.
+  - `seasons` & `season_snapshots`: Seasonal definitions and historical Top-100 archives before soft resets.
+  - `rank_audit_logs`: Immutable audit log for admin adjustments, `DEENEX LEGEND` audited exceptions, rule updates, and season transitions.
+- **Starter Tier vs Blaze Cloud Functions**:
+  - On Starter Tier, players can only initialize their own baseline `0 DR / IRON V` profile and equip unlocked cosmetics; DR, tiers, verified stats, disputes, and seasons are restricted to `isAdmin()` via atomic Firestore transactions in `firestore.rules`.
+  - When upgrading to Blaze, deploy `/functions/src/index.ts` including `processVerifiedTournamentRating`, `adminAdjustPlayerRating`, and `closeCompetitiveSeason`.
+

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Coins,
+  Crown,
   Edit3,
   LogOut,
   Shield,
@@ -14,13 +15,16 @@ import {
 } from 'lucide-react';
 import { ASSETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
+import { formatRankName } from '../utils/rankEngine';
 import { BannerImage } from './BannerImage';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RankedAvatar, RankEmblem, RankNameplate } from './RankEmblem';
 
 interface ProfileViewProps {
   onOpenAdmin: () => void;
   onEnterLobby: (tournamentId: string) => void;
   onGoToWallet: () => void;
+  onGoToRanks?: () => void;
   onGoToGuidelines?: () => void;
 }
 
@@ -30,12 +34,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenAdmin,
   onEnterLobby,
   onGoToWallet,
+  onGoToRanks,
   onGoToGuidelines,
 }) => {
   const {
     user,
     isAdmin,
     userProfile,
+    myRankProfile,
     walletBalance,
     userContact,
     notificationPref,
@@ -148,18 +154,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     <div className="space-y-8">
       {/* Top Profile Header Card */}
       <section className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="flex items-center gap-4">
-          <div className="w-20 h-20 rounded-2xl overflow-hidden border border-blue-500/40 shrink-0">
-            <BannerImage
-              src={userProfile?.photoURL || user.photoURL || ASSETS.defaultAvatar}
-              alt={userProfile?.displayName || 'Player'}
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div className="space-y-1 min-w-0">
-            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white truncate">
-              {userProfile?.displayName || user.displayName || 'Arena Player'}
-            </h1>
+        <div className="flex items-center gap-4 min-w-0">
+          <RankedAvatar
+            photoURL={userProfile?.photoURL || user.photoURL || ASSETS.defaultAvatar}
+            alt={userProfile?.displayName || 'Player'}
+            frameId={myRankProfile?.equippedFrame}
+            sizeClass="w-20 h-20"
+          />
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <RankNameplate
+                name={userProfile?.displayName || user.displayName || 'Arena Player'}
+                nameplateId={myRankProfile?.equippedNameplate}
+                tier={myRankProfile?.tier}
+              />
+              {myRankProfile && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#080B14] border border-violet-500/35">
+                  <RankEmblem
+                    tier={myRankProfile.tier}
+                    division={myRankProfile.division}
+                    size="xs"
+                  />
+                  <span className="text-xs font-semibold text-white">
+                    {formatRankName(
+                      myRankProfile.tier,
+                      myRankProfile.division,
+                      myRankProfile.legendRankPosition,
+                    )}
+                  </span>
+                  <span className="text-[11px] font-mono text-blue-300 tabular-nums">
+                    {myRankProfile.dr.toLocaleString()} DR
+                  </span>
+                </div>
+              )}
+            </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
               {userProfile?.username && (
                 <>
@@ -186,6 +214,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {onGoToRanks && (
+            <button
+              type="button"
+              onClick={onGoToRanks}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <Crown className="w-4 h-4 text-amber-300" />
+              Competitive Rank
+            </button>
+          )}
           {isAdmin && (
             <button
               type="button"

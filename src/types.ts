@@ -8,6 +8,7 @@ export type AppTab =
   | 'home'
   | 'register'
   | 'wallet'
+  | 'ranks'
   | 'lobby'
   | 'rewards'
   | 'profile'
@@ -166,7 +167,15 @@ export interface AdminAuditLog {
   targetUserId: string;
   targetUserName: string;
   action: string;
-  category: 'DemoCredit' | 'WithdrawalSim' | 'WalletAdjustment' | 'WalletStatus' | 'Security';
+  category:
+    | 'DemoCredit'
+    | 'WithdrawalSim'
+    | 'WalletAdjustment'
+    | 'WalletStatus'
+    | 'Security'
+    | 'RankAdjustment'
+    | 'SeasonReset'
+    | 'LegendException';
   amount: number;
   balanceBefore: number;
   balanceAfter: number;
@@ -207,7 +216,9 @@ export type WalletNotificationCategory =
   | 'withdrawal_approved'
   | 'withdrawal_rejected'
   | 'qr_expired'
-  | 'security_warning';
+  | 'security_warning'
+  | 'rank_up'
+  | 'rank_update';
 
 export interface UserWalletNotification {
   id: string;
@@ -374,3 +385,211 @@ export interface MatchReminder {
   createdAt?: Timestamp | unknown;
   updatedAt?: Timestamp | unknown;
 }
+
+// ==========================================
+// DEENEX ESPORTS COMPETITIVE RANK SYSTEM
+// ==========================================
+
+export type RankTier =
+  | 'IRON'
+  | 'BRONZE'
+  | 'SILVER'
+  | 'GOLD'
+  | 'PLATINUM'
+  | 'DIAMOND'
+  | 'MASTER'
+  | 'GRANDMASTER'
+  | 'CHALLENGER'
+  | 'DEENEX_LEGEND';
+
+export type RankDivision = 'V' | 'IV' | 'III' | 'II' | 'I' | '';
+
+export type VerificationStatus = 'Pending' | 'Verified' | 'Disputed' | 'Invalidated';
+
+export type LeaderboardPeriod = 'Global' | 'Weekly' | 'Monthly' | 'Seasonal';
+
+export interface RankConfig {
+  id: string;
+  firstPlaceDelta: number;
+  secondPlaceDelta: number;
+  thirdPlaceDelta: number;
+  participationDelta: number;
+  matchWinBonus: number;
+  verifiedLossDelta: number;
+  mvpBonus: number;
+  killPointDelta: number;
+  maxKillBonusPerMatch: number;
+  legendMinDr: number;
+  legendMinTournaments: number;
+  legendActiveWindowDays: number;
+  legendMaxSlots: number;
+  softResetKeepRatio: number;
+  softResetBaseDr: number;
+  updatedBy: string;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface RankProfile {
+  uid: string;
+  displayName: string;
+  ign: string;
+  username: string;
+  photoURL: string;
+  dr: number;
+  tier: RankTier;
+  division: RankDivision;
+  highestDr: number;
+  highestTier: RankTier;
+  highestDivision: RankDivision;
+  seasonId: string;
+  weeklyDrDelta: number;
+  weeklyKey: string;
+  monthlyDrDelta: number;
+  monthlyKey: string;
+  seasonDr: number;
+  verifiedTournaments: number;
+  verifiedWins: number;
+  verifiedMvps: number;
+  lifetimeTournaments: number;
+  lifetimeWins: number;
+  lifetimeMvps: number;
+  isLegendEligible: boolean;
+  legendRankPosition: number; // 1..100 when in Top 100 DEENEX_LEGEND, else 0
+  legendExceptionGranted: boolean;
+  equippedFrame: string;
+  equippedNameplate: string;
+  equippedBadge: string;
+  unlockedFrames: string[];
+  unlockedNameplates: string[];
+  unlockedBadges: string[];
+  seasonalBadges: string[];
+  isBanned: boolean;
+  lastMatchVerifiedAtMs: number;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export type RatingEventType =
+  | 'TournamentPlacement'
+  | 'MatchWin'
+  | 'VerifiedLoss'
+  | 'MvpBonus'
+  | 'DisputeAdjustment'
+  | 'AdminCorrection'
+  | 'SeasonSoftReset'
+  | 'LegendException';
+
+export interface RatingHistoryEntry {
+  id: string;
+  idempotencyKey: string;
+  userId: string;
+  userName: string;
+  tournamentId: string;
+  tournamentTitle: string;
+  seasonId: string;
+  eventType: RatingEventType;
+  drBefore: number;
+  drDelta: number;
+  drAfter: number;
+  tierBefore: RankTier;
+  divisionBefore: RankDivision;
+  tierAfter: RankTier;
+  divisionAfter: RankDivision;
+  placementRank: number;
+  isMvp: boolean;
+  kills: number;
+  verifiedBy: string;
+  note: string;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface RankHistoryEntry {
+  id: string;
+  userId: string;
+  seasonId: string;
+  previousTier: RankTier;
+  previousDivision: RankDivision;
+  newTier: RankTier;
+  newDivision: RankDivision;
+  drAtTransition: number;
+  reason: string;
+  referenceId: string;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface MatchParticipantRatingPayload {
+  userId: string;
+  ign: string;
+  ffUid: string;
+  placement: number; // 1, 2, 3, or 0 for participant
+  wonMatch: boolean;
+  lostMatch: boolean;
+  kills: number;
+  isMvp: boolean;
+  drDelta: number;
+}
+
+export interface MatchResultVerification {
+  id: string; // tournamentId
+  tournamentId: string;
+  tournamentTitle: string;
+  seasonId: string;
+  status: VerificationStatus;
+  mvpUserId: string;
+  mvpIgn: string;
+  disputeReason: string;
+  participants: MatchParticipantRatingPayload[];
+  processedBy: string;
+  processedAtMs: number;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface SeasonRecord {
+  id: string;
+  name: string;
+  seasonNumber: number;
+  status: 'Active' | 'Upcoming' | 'Ended';
+  startDate: string;
+  endDate: string;
+  badgeId: string;
+  badgeLabel: string;
+  softResetCompleted: boolean;
+  createdBy: string;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface SeasonSnapshot {
+  id: string; // `${seasonId}_${userId}`
+  seasonId: string;
+  seasonName: string;
+  userId: string;
+  displayName: string;
+  ign: string;
+  finalDr: number;
+  finalTier: RankTier;
+  finalDivision: RankDivision;
+  finalRankPosition: number;
+  verifiedTournaments: number;
+  verifiedWins: number;
+  badgeAwarded: string;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface RankAuditLog {
+  id: string;
+  adminUid: string;
+  adminName: string;
+  targetUserId: string;
+  targetUserName: string;
+  action: 'AdminRatingAdjustment' | 'LegendAuditedException' | 'DisputeResolution' | 'SeasonSoftReset' | 'ConfigUpdate';
+  reason: string;
+  drBefore: number;
+  drAfter: number;
+  tierBefore: RankTier;
+  tierAfter: RankTier;
+  referenceId: string;
+  createdAt?: Timestamp | unknown;
+}
+

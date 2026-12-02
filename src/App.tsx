@@ -2,9 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   Bell,
   ClipboardCheck,
+  Crown,
   Home,
   Shield,
-  Swords,
   Trophy,
   User,
   Volume2,
@@ -21,6 +21,8 @@ import { MatchLobbyView } from './components/MatchLobbyView';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
+import { RankUpOverlay } from './components/RankUpOverlay';
+import { RanksView } from './components/RanksView';
 import { RegisterView } from './components/RegisterView';
 import { RewardsView } from './components/RewardsView';
 import { SplashScreen } from './components/SplashScreen';
@@ -31,7 +33,7 @@ import { AppTab, Tournament } from './types';
 const NAV_TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'register', label: 'Register', icon: ClipboardCheck },
-  { id: 'lobby', label: 'Lobby', icon: Swords },
+  { id: 'ranks', label: 'Ranks', icon: Crown },
   { id: 'rewards', label: 'Rewards', icon: Trophy },
   { id: 'profile', label: 'Profile', icon: User },
 ];
@@ -394,12 +396,14 @@ export default function App() {
               }}
             />
           )}
+          {activeTab === 'ranks' && <RanksView />}
           {activeTab === 'rewards' && <RewardsView />}
           {activeTab === 'profile' && (
             <ProfileView
               onOpenAdmin={() => handleTabChange('admin')}
               onEnterLobby={handleEnterLobby}
               onGoToWallet={() => handleTabChange('wallet')}
+              onGoToRanks={() => handleTabChange('ranks')}
               onGoToGuidelines={() => handleTabChange('guidelines')}
             />
           )}
@@ -431,6 +435,13 @@ export default function App() {
               className="hover:text-slate-300 cursor-pointer"
             >
               Tournaments
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('ranks')}
+              className="hover:text-slate-300 cursor-pointer"
+            >
+              Competitive Ranks
             </button>
             <button
               type="button"
@@ -509,6 +520,9 @@ export default function App() {
         onOpenChange={setFloatingRoomOpen}
         onEnterLobby={handleEnterLobby}
       />
+
+      {/* Rank Promotion Animation Overlay */}
+      <RankUpOverlay />
 
       {/* Offline Indicator */}
       <OfflineIndicator />

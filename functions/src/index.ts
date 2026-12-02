@@ -371,3 +371,282 @@ export const expireStalePaymentSessions = onSchedule('every 5 minutes', async ()
   }
   await batch.commit();
 });
+
+// =========================================================================
+// COMPETITIVE RANK SYSTEM — BLAZE-READY CLOUD FUNCTIONS (2ND GEN)
+// =========================================================================
+
+type FunctionRankTier =
+  | 'IRON'
+  | 'BRONZE'
+  | 'SILVER'
+  | 'GOLD'
+  | 'PLATINUM'
+  | 'DIAMOND'
+  | 'MASTER'
+  | 'GRANDMASTER'
+  | 'CHALLENGER'
+  | 'DEENEX_LEGEND';
+
+const FUNC_DIVISIONS = ['V', 'IV', 'III', 'II', 'I'] as const;
+const FUNC_TIERS: FunctionRankTier[] = [
+  'IRON',
+  'BRONZE',
+  'SILVER',
+  'GOLD',
+  'PLATINUM',
+  'DIAMOND',
+  'MASTER',
+  'GRANDMASTER',
+  'CHALLENGER',
+];
+
+function resolveTierFromDrFn(dr: number, qualifyForLegend = false, legendMinDr = 4500) {
+  const clean = Math.max(0, Math.round(dr));
+  if (qualifyForLegend && clean >= legendMinDr) {
+    return { tier: 'DEENEX_LEGEND' as FunctionRankTier, division: '' };
+  }
+  if (clean >= 4000) {
+    const divIdx = Math.min(4, Math.floor(Math.min(499, clean - 4000) / 100));
+    return { tier: 'CHALLENGER' as FunctionRankTier, division: FUNC_DIVISIONS[divIdx] };
+  }
+  const tierIdx = Math.min(8, Math.floor(clean / 500));
+  const divIdx = Math.min(4, Math.floor((clean - tierIdx * 500) / 100));
+  return { tier: FUNC_TIERS[tierIdx], division: FUNC_DIVISIONS[divIdx] };
+}
+
+export const processVerifiedTournamentRating = onCall(async (request) => {
+  await assertVerifiedAdmin(
+    request.auth?.uid,
+    request.auth?.token.email,
+    request.auth?.token.email_verified,
+  );
+  const tournamentId = String(request.data?.tournamentId || '').trim();
+  const seasonId = String(request.data?.seasonId || 'season_1').trim();
+  const participants = Array.isArray(request.data?.participants) ? request.data.participants : [];
+
+  if (!tournamentId || participants.length === 0) {
+    throw new HttpsError('invalid-argument', 'tournamentId and participants are required.');
+  }
+
+  await db.runTransaction(async (tx) => {
+    const verificationRef = db.doc(`match_verifications/${tournamentId}`);
+    const verificationSnap = await tx.get(verificationRef);
+    if (verificationSnap.exists) {
+      const status = String(verificationSnap.data()?.status || '');
+      if (status === 'Disputed' || status === 'Invalidated') {
+        throw new HttpsError('failed-precondition', `Match is ${status}; resolve before awarding DR.`);
+      }
+      if (status === 'Verified') {
+        throw new HttpsError('already-exists', 'Tournament ratings already verified and processed.');
+      }
+    }
+
+    const configSnap = await tx.get(db.doc('rank_config/default'));
+    const legendMinDr = Number(configSnap.data()?.legendMinDr || 4500);
+
+    for (const p of participants) {
+      const uid = String(p.userId || '').trim();
+      if (!uid) continue;
+
+      const ledgerId = `rt_${tournamentId}_${seasonId}_${uid}`;
+      const ledgerRef = db.doc(`rating_history/${ledgerId}`);
+      const ledgerSnap = await tx.get(ledgerRef);
+      if (ledgerSnap.exists) {
+        throw new HttpsError('already-exists', `Duplicate rating entry blocked for ${uid}.`);
+      }
+
+      const rankRef = db.doc(`rank_profiles/${uid}`);
+      const rankSnap = await tx.get(rankRef);
+      const prevDr = rankSnap.exists ? Number(rankSnap.data()?.dr || 0) : 0;
+      const delta = Math.trunc(Number(p.drDelta || 0));
+      const nextDr = Math.max(0, prevDr + delta);
+      const prevTier = resolveTierFromDrFn(prevDr, false, legendMinDr);
+      const nextTier = resolveTierFromDrFn(nextDr, false, legendMinDr);
+
+      tx.set(
+        rankRef,
+        {
+          uid,
+          dr: nextDr,
+          seasonDr: Math.max(0, (rankSnap.data()?.seasonDr || 0) + delta),
+          tier: nextTier.tier,
+          division: nextTier.division,
+          highestDr: Math.max(rankSnap.data()?.highestDr || 0, nextDr),
+          verifiedTournaments: Number(rankSnap.data()?.verifiedTournaments || 0) + 1,
+          verifiedWins: Number(rankSnap.data()?.verifiedWins || 0) + (p.placement === 1 || p.wonMatch ? 1 : 0),
+          verifiedMvps: Number(rankSnap.data()?.verifiedMvps || 0) + (p.isMvp ? 1 : 0),
+          lifetimeTournaments: Number(rankSnap.data()?.lifetimeTournaments || 0) + 1,
+          lifetimeWins: Number(rankSnap.data()?.lifetimeWins || 0) + (p.placement === 1 || p.wonMatch ? 1 : 0),
+          lifetimeMvps: Number(rankSnap.data()?.lifetimeMvps || 0) + (p.isMvp ? 1 : 0),
+          lastMatchVerifiedAtMs: Date.now(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+
+      tx.set(ledgerRef, {
+        id: ledgerId,
+        idempotencyKey: ledgerId,
+        userId: uid,
+        userName: String(p.ign || 'Player').slice(0, 80),
+        tournamentId,
+        tournamentTitle: String(request.data?.tournamentTitle || tournamentId).slice(0, 120),
+        seasonId,
+        eventType: p.isMvp ? 'MvpBonus' : p.placement > 0 ? 'TournamentPlacement' : p.lostMatch ? 'VerifiedLoss' : 'MatchWin',
+        drBefore: prevDr,
+        drDelta: delta,
+        drAfter: nextDr,
+        tierBefore: prevTier.tier,
+        divisionBefore: prevTier.division,
+        tierAfter: nextTier.tier,
+        divisionAfter: nextTier.division,
+        placementRank: Math.trunc(Number(p.placement || 0)),
+        isMvp: Boolean(p.isMvp),
+        kills: Math.trunc(Number(p.kills || 0)),
+        verifiedBy: request.auth!.uid,
+        note: `Verified match placement #${p.placement || '-'}`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    tx.set(
+      verificationRef,
+      {
+        id: tournamentId,
+        tournamentId,
+        tournamentTitle: String(request.data?.tournamentTitle || tournamentId).slice(0, 120),
+        seasonId,
+        status: 'Verified',
+        mvpUserId: String(request.data?.mvpUserId || ''),
+        mvpIgn: String(request.data?.mvpIgn || ''),
+        disputeReason: '',
+        participants,
+        processedBy: request.auth!.uid,
+        processedAtMs: Date.now(),
+        createdAt: verificationSnap.exists ? verificationSnap.data()?.createdAt : FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true },
+    );
+  });
+
+  return { ok: true };
+});
+
+export const adminAdjustPlayerRating = onCall(async (request) => {
+  await assertVerifiedAdmin(
+    request.auth?.uid,
+    request.auth?.token.email,
+    request.auth?.token.email_verified,
+  );
+  const targetUid = String(request.data?.targetUid || '').trim();
+  const drDelta = Math.trunc(Number(request.data?.drDelta || 0));
+  const reason = String(request.data?.reason || '').trim().slice(0, 240);
+  if (!targetUid || reason.length < 4 || drDelta === 0) {
+    throw new HttpsError('invalid-argument', 'targetUid, non-zero drDelta, and audit reason required.');
+  }
+
+  await db.runTransaction(async (tx) => {
+    const rankRef = db.doc(`rank_profiles/${targetUid}`);
+    const snap = await tx.get(rankRef);
+    if (!snap.exists) {
+      throw new HttpsError('not-found', 'Rank profile not found.');
+    }
+    const prevDr = Number(snap.data()?.dr || 0);
+    const nextDr = Math.max(0, prevDr + drDelta);
+    const nextTier = resolveTierFromDrFn(nextDr);
+
+    tx.update(rankRef, {
+      dr: nextDr,
+      tier: nextTier.tier,
+      division: nextTier.division,
+      highestDr: Math.max(Number(snap.data()?.highestDr || 0), nextDr),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(db.collection('rank_audit_logs').doc(), {
+      adminUid: request.auth!.uid,
+      adminName: request.auth!.token.name || 'Admin',
+      targetUserId: targetUid,
+      targetUserName: String(snap.data()?.ign || snap.data()?.displayName || 'Player'),
+      action: 'AdminRatingAdjustment',
+      reason,
+      drBefore: prevDr,
+      drAfter: nextDr,
+      tierBefore: snap.data()?.tier || 'IRON',
+      tierAfter: nextTier.tier,
+      referenceId: targetUid,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return { ok: true };
+});
+
+export const closeCompetitiveSeason = onCall(async (request) => {
+  await assertVerifiedAdmin(
+    request.auth?.uid,
+    request.auth?.token.email,
+    request.auth?.token.email_verified,
+  );
+  const endingSeasonId = String(request.data?.endingSeasonId || '').trim();
+  const nextSeasonId = String(request.data?.nextSeasonId || '').trim();
+  if (!endingSeasonId || !nextSeasonId) {
+    throw new HttpsError('invalid-argument', 'endingSeasonId and nextSeasonId are required.');
+  }
+
+  const configSnap = await db.doc('rank_config/default').get();
+  const keepRatio = Number(configSnap.data()?.softResetKeepRatio ?? 0.55);
+  const baseDr = Number(configSnap.data()?.softResetBaseDr ?? 450);
+
+  const profilesSnap = await db.collection('rank_profiles').orderBy('dr', 'desc').get();
+  const batch = db.batch();
+  let pos = 0;
+
+  for (const docSnap of profilesSnap.docs) {
+    pos += 1;
+    const p = docSnap.data();
+    const currentDr = Number(p.dr || 0);
+    const resetDr = currentDr <= baseDr ? currentDr : Math.round(baseDr + (currentDr - baseDr) * keepRatio);
+    const resolved = resolveTierFromDrFn(resetDr);
+
+    batch.set(db.doc(`season_snapshots/${endingSeasonId}_${docSnap.id}`), {
+      id: `${endingSeasonId}_${docSnap.id}`,
+      seasonId: endingSeasonId,
+      seasonName: endingSeasonId,
+      userId: docSnap.id,
+      displayName: p.displayName || 'Player',
+      ign: p.ign || '',
+      finalDr: currentDr,
+      finalTier: p.tier || 'IRON',
+      finalDivision: p.division || 'V',
+      finalRankPosition: pos,
+      verifiedTournaments: Number(p.verifiedTournaments || 0),
+      verifiedWins: Number(p.verifiedWins || 0),
+      badgeAwarded: `badge_${endingSeasonId}`,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    batch.update(docSnap.ref, {
+      dr: resetDr,
+      seasonDr: resetDr,
+      weeklyDrDelta: 0,
+      monthlyDrDelta: 0,
+      seasonId: nextSeasonId,
+      tier: resolved.tier,
+      division: resolved.division,
+      legendRankPosition: 0,
+      legendExceptionGranted: false,
+      isLegendEligible: false,
+      verifiedTournaments: 0,
+      verifiedWins: 0,
+      verifiedMvps: 0,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+  return { ok: true, count: profilesSnap.size };
+});
+

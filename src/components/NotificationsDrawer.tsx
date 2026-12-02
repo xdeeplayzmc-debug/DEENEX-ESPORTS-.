@@ -9,9 +9,11 @@ import {
   CheckCircle2,
   Clock,
   Coins,
+  Crown,
   Megaphone,
   ShieldAlert,
   TimerOff,
+  TrendingUp,
   X,
   XCircle,
 } from 'lucide-react';
@@ -46,6 +48,10 @@ function getWalletNotifMeta(category: WalletNotificationCategory): {
       return { icon: AlertTriangle, accent: 'text-red-400 bg-red-500/15 border-red-500/30' };
     case 'qr_expired':
       return { icon: TimerOff, accent: 'text-amber-400 bg-amber-500/15 border-amber-500/30' };
+    case 'rank_up':
+      return { icon: Crown, accent: 'text-amber-300 bg-amber-500/15 border-amber-500/35' };
+    case 'rank_update':
+      return { icon: TrendingUp, accent: 'text-violet-300 bg-violet-500/15 border-violet-500/35' };
     case 'security_warning':
     default:
       return { icon: ShieldAlert, accent: 'text-red-400 bg-red-500/15 border-red-500/30' };

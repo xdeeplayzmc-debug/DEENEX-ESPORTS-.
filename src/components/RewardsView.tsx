@@ -11,12 +11,13 @@ import {
 import { ASSETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
 import { TournamentMode, TournamentResult, WinnerPlacement } from '../types';
-import { BannerImage } from './BannerImage';
+import { formatRankName } from '../utils/rankEngine';
+import { RankedAvatar, RankEmblem } from './RankEmblem';
 
 const MODES: Array<'ALL' | TournamentMode> = ['ALL', 'SOLO', 'DUO', 'SQUAD'];
 
 export const RewardsView: React.FC = () => {
-  const { results, tournaments } = useArena();
+  const { results, tournaments, rankProfiles } = useArena();
   const [modeFilter, setModeFilter] = useState<'ALL' | TournamentMode>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -117,22 +118,42 @@ export const RewardsView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-xl overflow-hidden border border-slate-700/80 shrink-0">
-            <BannerImage
-              src={ASSETS.defaultAvatar}
-              alt={winner.ign}
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div className="min-w-0">
-            <h3 className="font-display text-xl font-bold text-white truncate">{winner.ign}</h3>
-            <p className="text-xs font-mono text-slate-400 tabular-nums">
-              UID: {winner.ffUid}
-            </p>
-            {winner.teamName && (
-              <p className="text-xs text-slate-400 truncate mt-0.5">{winner.teamName}</p>
-            )}
-          </div>
+          {(() => {
+            const winnerRank = rankProfiles.find((p) => p.uid === winner.userId);
+            return (
+              <>
+                <RankedAvatar
+                  photoURL={winnerRank?.photoURL || ASSETS.defaultAvatar}
+                  alt={winner.ign}
+                  frameId={winnerRank?.equippedFrame}
+                  sizeClass="w-12 h-12"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-display text-xl font-bold text-white truncate">
+                      {winner.ign}
+                    </h3>
+                    {winnerRank && (
+                      <RankEmblem
+                        tier={winnerRank.tier}
+                        division={winnerRank.division}
+                        size="xs"
+                      />
+                    )}
+                  </div>
+                  <p className="text-xs font-mono text-slate-400 tabular-nums">
+                    UID: {winner.ffUid}
+                    {winnerRank
+                      ? ` · ${formatRankName(winnerRank.tier, winnerRank.division, winnerRank.legendRankPosition)} (${winnerRank.dr.toLocaleString()} DR)`
+                      : ''}
+                  </p>
+                  {winner.teamName && (
+                    <p className="text-xs text-slate-400 truncate mt-0.5">{winner.teamName}</p>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">

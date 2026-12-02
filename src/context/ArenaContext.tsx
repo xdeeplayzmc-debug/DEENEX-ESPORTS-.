@@ -40,14 +40,25 @@ import {
   Announcement,
   KillRewardEntry,
   LedgerTransaction,
+  MatchParticipantRatingPayload,
   MatchReminder,
+  MatchResultVerification,
   NotificationPreference,
   PaymentSession,
   PayoutStatus,
   PlayerDirectoryEntry,
+  RankAuditLog,
+  RankConfig,
+  RankDivision,
+  RankHistoryEntry,
+  RankProfile,
+  RankTier,
+  RatingHistoryEntry,
   Registration,
   RegistrationStatus,
   RoomCredential,
+  SeasonRecord,
+  SeasonSnapshot,
   SecurityEvent,
   SecurityEventType,
   SecuritySeverity,
@@ -58,6 +69,7 @@ import {
   UserPrivateContact,
   UserProfile,
   UserWalletNotification,
+  VerificationStatus,
   WalletAccount,
   WalletNotificationCategory,
   WalletStatus,
@@ -79,6 +91,23 @@ import {
   validateTransferOperation,
   validateWithdrawalRequestOperation,
 } from '../utils/walletEngine';
+import {
+  COSMETIC_CATALOG,
+  DEFAULT_RANK_CONFIG,
+  applySeasonSoftResetToProfile,
+  buildInitialRankProfile,
+  calculateParticipantDrDelta,
+  canGrantLegendException,
+  canModifyCompetitiveRating,
+  compareRanks,
+  computeStandingsWithLegendCap,
+  formatRankName,
+  getMonthKey,
+  getUnlockedCosmeticsForTier,
+  getWeekKey,
+  isEligibleForDeeNexLegend,
+  resolveRankFromDr,
+} from '../utils/rankEngine';
 
 const REMINDER_LEAD_MS = 5 * 60 * 1000; // 5 minutes before match start
 
@@ -227,6 +256,77 @@ interface ArenaContextValue {
   toggleUserBan: (targetUid: string, nextBan: boolean) => Promise<void>;
   setUserAdminAccess: (targetUid: string, grant: boolean, targetEmail?: string) => Promise<void>;
   seedStarterData: () => Promise<void>;
+
+  // Competitive Rank System
+  rankProfiles: RankProfile[];
+  myRankProfile: RankProfile | null;
+  ratingHistory: RatingHistoryEntry[];
+  allRatingHistory: RatingHistoryEntry[];
+  rankHistory: RankHistoryEntry[];
+  seasons: SeasonRecord[];
+  activeSeason: SeasonRecord | null;
+  seasonSnapshots: SeasonSnapshot[];
+  rankConfig: RankConfig;
+  matchVerifications: MatchResultVerification[];
+  rankAuditLogs: RankAuditLog[];
+  activeRankUpModal: {
+    previousTier: RankTier;
+    previousDivision: RankDivision;
+    newTier: RankTier;
+    newDivision: RankDivision;
+    newDr: number;
+    drDelta: number;
+    reason: string;
+    newlyUnlockedCosmetics: string[];
+  } | null;
+  dismissRankUpModal: () => void;
+  equipRankCosmetic: (kind: 'frame' | 'nameplate' | 'badge', itemId: string) => Promise<void>;
+  saveRankConfig: (updates: Partial<RankConfig>) => Promise<void>;
+  processVerifiedTournamentRating: (payload: {
+    tournament: Tournament;
+    participants: Array<{
+      userId: string;
+      ign: string;
+      ffUid: string;
+      placement: number;
+      wonMatch: boolean;
+      lostMatch: boolean;
+      kills: number;
+      isMvp: boolean;
+      customDelta?: number;
+    }>;
+    mvpUserId?: string;
+    mvpIgn?: string;
+  }) => Promise<void>;
+  updateMatchVerificationStatus: (
+    tournamentId: string,
+    status: VerificationStatus,
+    reason: string,
+  ) => Promise<void>;
+  adminAdjustPlayerRating: (payload: {
+    targetUid: string;
+    drDelta: number;
+    reason: string;
+  }) => Promise<void>;
+  adminGrantLegendException: (payload: {
+    targetUid: string;
+    reason: string;
+  }) => Promise<void>;
+  createOrUpdateSeason: (payload: {
+    id: string;
+    name: string;
+    seasonNumber: number;
+    status: 'Active' | 'Upcoming' | 'Ended';
+    startDate: string;
+    endDate: string;
+    badgeLabel: string;
+  }) => Promise<void>;
+  closeSeasonAndSoftReset: (payload: {
+    endingSeasonId: string;
+    nextSeasonName: string;
+    nextSeasonStartDate: string;
+    nextSeasonEndDate: string;
+  }) => Promise<void>;
 }
 
 const ArenaContext = createContext<ArenaContextValue | null>(null);
@@ -299,6 +399,18 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [adminUids, setAdminUids] = useState<string[]>([]);
   const [roomClockMs, setRoomClockMs] = useState<number>(() => Date.now());
+
+  // Competitive Rank System State
+  const [rawRankProfiles, setRawRankProfiles] = useState<RankProfile[]>([]);
+  const [ratingHistory, setRatingHistory] = useState<RatingHistoryEntry[]>([]);
+  const [allRatingHistory, setAllRatingHistory] = useState<RatingHistoryEntry[]>([]);
+  const [rankHistory, setRankHistory] = useState<RankHistoryEntry[]>([]);
+  const [seasons, setSeasons] = useState<SeasonRecord[]>([]);
+  const [seasonSnapshots, setSeasonSnapshots] = useState<SeasonSnapshot[]>([]);
+  const [rankConfig, setRankConfig] = useState<RankConfig>(DEFAULT_RANK_CONFIG);
+  const [matchVerifications, setMatchVerifications] = useState<MatchResultVerification[]>([]);
+  const [rankAuditLogs, setRankAuditLogs] = useState<RankAuditLog[]>([]);
+  const [activeRankUpModal, setActiveRankUpModal] = useState<ArenaContextValue['activeRankUpModal']>(null);
 
   const [toast, setToast] = useState<{ id: number; type: 'success' | 'error' | 'info'; message: string } | null>(
     null,
@@ -438,18 +550,20 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [],
   );
 
-  // Bootstrap or sync user profile, wallet account, and recipient directory on login
+  // Bootstrap or sync user profile, wallet account, rank profile, and recipient directory on login
   const ensureUserDoc = useCallback(async (firebaseUser: User) => {
     const userRef = doc(db, 'users', firebaseUser.uid);
     const contactRef = doc(db, 'users', firebaseUser.uid, 'private', 'contact');
     const walletRef = doc(db, 'wallets', firebaseUser.uid);
     const dirRef = doc(db, 'player_directory', firebaseUser.uid);
+    const rankRef = doc(db, 'rank_profiles', firebaseUser.uid);
 
     try {
-      const [userSnap, walletSnap, dirSnap] = await Promise.all([
+      const [userSnap, walletSnap, dirSnap, rankSnap] = await Promise.all([
         getDoc(userRef),
         getDoc(walletRef),
         getDoc(dirRef),
+        getDoc(rankRef),
       ]);
 
       const fallbackName =
@@ -549,6 +663,23 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         hasWrites = true;
       }
 
+      if (!rankSnap.exists() && firebaseUser.emailVerified) {
+        const initRank = buildInitialRankProfile({
+          uid: firebaseUser.uid,
+          displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
+          ign: clampStr(resolvedProfile.ign || '', 40),
+          username: activeUsername,
+          photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
+          seasonId: 'season_1',
+        });
+        batch.set(rankRef, {
+          ...initRank,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      }
+
       if (hasWrites) {
         await batch.commit();
       }
@@ -625,6 +756,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setRoomCredentialsByTournament({});
         setAllRegistrations([]);
         setAllUsers([]);
+        setRatingHistory([]);
+        setAllRatingHistory([]);
+        setRankHistory([]);
+        setMatchVerifications([]);
+        setRankAuditLogs([]);
+        setActiveRankUpModal(null);
         triggeredRemindersRef.current.clear();
         knownIdempotencyKeysRef.current.clear();
       }
@@ -733,11 +870,49 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.LIST, 'announcements'),
     );
 
+    const unsubRankProfiles = onSnapshot(
+      collection(db, 'rank_profiles'),
+      (snap) => {
+        setRawRankProfiles(snap.docs.map((d) => ({ ...(d.data() as RankProfile), uid: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubRankConfig = onSnapshot(
+      doc(db, 'rank_config', 'default'),
+      (snap) => {
+        if (snap.exists()) {
+          setRankConfig({ ...DEFAULT_RANK_CONFIG, ...(snap.data() as RankConfig), id: snap.id });
+        }
+      },
+      () => {},
+    );
+
+    const unsubSeasons = onSnapshot(
+      query(collection(db, 'seasons'), orderBy('seasonNumber', 'desc')),
+      (snap) => {
+        setSeasons(snap.docs.map((d) => ({ ...(d.data() as SeasonRecord), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubSnapshots = onSnapshot(
+      query(collection(db, 'season_snapshots'), orderBy('createdAt', 'desc'), limit(300)),
+      (snap) => {
+        setSeasonSnapshots(snap.docs.map((d) => ({ ...(d.data() as SeasonSnapshot), id: d.id })));
+      },
+      () => {},
+    );
+
     return () => {
       window.clearTimeout(loadingSafetyTimer);
       unsubT();
       unsubR();
       unsubA();
+      unsubRankProfiles();
+      unsubRankConfig();
+      unsubSeasons();
+      unsubSnapshots();
     };
   }, [dispatchBrowserNotification, showToast]);
 
@@ -860,6 +1035,26 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (err) => handleFirestoreError(err, OperationType.LIST, 'withdrawal_requests'),
     );
 
+    const unsubMyRating = onSnapshot(
+      query(collection(db, 'rating_history'), where('userId', '==', user.uid), limit(100)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as RatingHistoryEntry), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setRatingHistory(rows);
+      },
+      () => {},
+    );
+
+    const unsubMyRankHist = onSnapshot(
+      query(collection(db, 'rank_history'), where('userId', '==', user.uid), limit(60)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as RankHistoryEntry), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setRankHistory(rows);
+      },
+      () => {},
+    );
+
     return () => {
       unsubProf();
       unsubWallet();
@@ -872,6 +1067,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubLedger();
       unsubSessions();
       unsubWithdrawals();
+      unsubMyRating();
+      unsubMyRankHist();
     };
   }, [authReady, user]);
 
@@ -1056,6 +1253,32 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubAllRatingHistory = onSnapshot(
+      query(collection(db, 'rating_history'), orderBy('createdAt', 'desc'), limit(250)),
+      (snap) => {
+        setAllRatingHistory(snap.docs.map((d) => ({ ...(d.data() as RatingHistoryEntry), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubMatchVerifications = onSnapshot(
+      query(collection(db, 'match_verifications'), orderBy('updatedAt', 'desc'), limit(150)),
+      (snap) => {
+        setMatchVerifications(
+          snap.docs.map((d) => ({ ...(d.data() as MatchResultVerification), id: d.id })),
+        );
+      },
+      () => {},
+    );
+
+    const unsubRankAudit = onSnapshot(
+      query(collection(db, 'rank_audit_logs'), orderBy('createdAt', 'desc'), limit(150)),
+      (snap) => {
+        setRankAuditLogs(snap.docs.map((d) => ({ ...(d.data() as RankAuditLog), id: d.id })));
+      },
+      () => {},
+    );
+
     return () => {
       unsubAllReg();
       unsubAllUsers();
@@ -1067,6 +1290,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubAdminLogs();
       unsubSecurityEvents();
       unsubAdminsList();
+      unsubAllRatingHistory();
+      unsubMatchVerifications();
+      unsubRankAudit();
     };
   }, [authReady, user, isAdmin]);
 
@@ -2872,6 +3098,18 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: serverTimestamp(),
       });
 
+      const rankRef = doc(db, 'rank_profiles', user.uid);
+      const rankSnap = await getDoc(rankRef);
+      if (rankSnap.exists()) {
+        batch.update(rankRef, {
+          displayName: cleanName,
+          ign: cleanIgn,
+          username: cleanUsername,
+          photoURL: cleanPhoto,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       try {
         await batch.commit();
 
@@ -3553,6 +3791,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             updatedAt: serverTimestamp(),
           });
         }
+        const rankSnap = await getDoc(doc(db, 'rank_profiles', targetUid));
+        if (rankSnap.exists()) {
+          batch.update(doc(db, 'rank_profiles', targetUid), {
+            isBanned: nextBan,
+            updatedAt: serverTimestamp(),
+          });
+        }
         await batch.commit();
         showToast(nextBan ? 'Player suspended.' : 'Player reinstated.', 'info');
       } catch (err) {
@@ -3602,6 +3847,1006 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     },
     [user, isAdmin, showToast],
+  );
+
+  // =========================================================================
+  // COMPETITIVE RANK SYSTEM DERIVED STATE & ACTIONS
+  // =========================================================================
+
+  const rankProfiles = useMemo(
+    () => computeStandingsWithLegendCap(rawRankProfiles, rankConfig),
+    [rawRankProfiles, rankConfig],
+  );
+
+  const myRankProfile = useMemo(() => {
+    if (!user) return null;
+    return rankProfiles.find((p) => p.uid === user.uid) || null;
+  }, [rankProfiles, user]);
+
+  const activeSeason = useMemo<SeasonRecord | null>(() => {
+    const live = seasons.find((s) => s.status === 'Active');
+    if (live) return live;
+    if (seasons.length > 0) return seasons[0];
+    return {
+      id: 'season_1',
+      name: 'Season 1: Genesis Arena',
+      seasonNumber: 1,
+      status: 'Active',
+      startDate: '2026-11-01',
+      endDate: '2027-01-31',
+      badgeId: 'badge_season_1',
+      badgeLabel: 'S1 Genesis Competitor',
+      softResetCompleted: false,
+      createdBy: 'system',
+    };
+  }, [seasons]);
+
+  // Seed default rank_config and Season 1 when admin visits if missing
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) return;
+    const seedRankInfrastructure = async () => {
+      try {
+        const cfgRef = doc(db, 'rank_config', 'default');
+        const cfgSnap = await getDoc(cfgRef);
+        if (!cfgSnap.exists()) {
+          await setDoc(cfgRef, {
+            ...DEFAULT_RANK_CONFIG,
+            updatedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const s1Ref = doc(db, 'seasons', 'season_1');
+        const s1Snap = await getDoc(s1Ref);
+        if (!s1Snap.exists()) {
+          await setDoc(s1Ref, {
+            id: 'season_1',
+            name: 'Season 1: Genesis Arena',
+            seasonNumber: 1,
+            status: 'Active',
+            startDate: '2026-11-01',
+            endDate: '2027-01-31',
+            badgeId: 'badge_season_1',
+            badgeLabel: 'S1 Genesis Competitor',
+            softResetCompleted: false,
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
+    };
+    void seedRankInfrastructure();
+  }, [authReady, user, isAdmin]);
+
+  // Detect live Rank-Up promotion for current user to display smooth rank-up animation
+  useEffect(() => {
+    if (!user || !myRankProfile) return;
+    const storageKey = `deenex_last_seen_rank_${user.uid}`;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) {
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            tier: myRankProfile.tier,
+            division: myRankProfile.division,
+            dr: myRankProfile.dr,
+          }),
+        );
+        return;
+      }
+      const prev = JSON.parse(raw) as { tier: RankTier; division: RankDivision; dr: number };
+      const diff = compareRanks(
+        { tier: myRankProfile.tier, division: myRankProfile.division, dr: myRankProfile.dr },
+        { tier: prev.tier, division: prev.division, dr: myRankProfile.dr }, // Compare tier/div promotion
+      );
+      if (
+        compareRanks(
+          { tier: myRankProfile.tier, division: myRankProfile.division },
+          { tier: prev.tier, division: prev.division },
+        ) > 0 &&
+        myRankProfile.dr > prev.dr
+      ) {
+        const prevUnlocked = getUnlockedCosmeticsForTier(prev.tier);
+        const nowUnlocked = getUnlockedCosmeticsForTier(myRankProfile.tier);
+        const newlyIds = [
+          ...nowUnlocked.unlockedFrames.filter((id) => !prevUnlocked.unlockedFrames.includes(id)),
+          ...nowUnlocked.unlockedNameplates.filter((id) => !prevUnlocked.unlockedNameplates.includes(id)),
+          ...nowUnlocked.unlockedBadges.filter((id) => !prevUnlocked.unlockedBadges.includes(id)),
+        ];
+        const names = newlyIds
+          .map((id) => COSMETIC_CATALOG.find((c) => c.id === id)?.name || id)
+          .slice(0, 4);
+
+        setActiveRankUpModal({
+          previousTier: prev.tier,
+          previousDivision: prev.division,
+          newTier: myRankProfile.tier,
+          newDivision: myRankProfile.division,
+          newDr: myRankProfile.dr,
+          drDelta: Math.max(0, myRankProfile.dr - prev.dr),
+          reason: `Verified Tournament Promotion (${diff > 0 ? 'Rank Up' : 'Division Up'})`,
+          newlyUnlockedCosmetics: names,
+        });
+      }
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          tier: myRankProfile.tier,
+          division: myRankProfile.division,
+          dr: myRankProfile.dr,
+        }),
+      );
+    } catch {
+      // Ignore storage error
+    }
+  }, [user, myRankProfile]);
+
+  const dismissRankUpModal = useCallback(() => {
+    setActiveRankUpModal(null);
+  }, []);
+
+  const equipRankCosmetic = useCallback(
+    async (kind: 'frame' | 'nameplate' | 'badge', itemId: string) => {
+      if (!user || !myRankProfile) throw new Error('Sign in required.');
+      const field =
+        kind === 'frame'
+          ? 'equippedFrame'
+          : kind === 'nameplate'
+            ? 'equippedNameplate'
+            : 'equippedBadge';
+      const unlockedList =
+        kind === 'frame'
+          ? myRankProfile.unlockedFrames
+          : kind === 'nameplate'
+            ? myRankProfile.unlockedNameplates
+            : myRankProfile.unlockedBadges;
+
+      if (!unlockedList.includes(itemId)) {
+        throw new Error('Cosmetic not yet unlocked for your rank.');
+      }
+
+      try {
+        await updateDoc(doc(db, 'rank_profiles', user.uid), {
+          [field]: itemId,
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Cosmetic loadout updated.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `rank_profiles/${user.uid}`);
+      }
+    },
+    [user, myRankProfile, showToast],
+  );
+
+  const saveRankConfig = useCallback(
+    async (updates: Partial<RankConfig>) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const next: RankConfig = {
+        ...rankConfig,
+        ...updates,
+        id: 'default',
+        updatedBy: user.uid,
+      };
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'rank_config', 'default'), {
+          ...next,
+          updatedAt: serverTimestamp(),
+        });
+        const logId = generateTxGroupId('RAUD');
+        batch.set(doc(db, 'rank_audit_logs', logId), {
+          id: logId,
+          adminUid: user.uid,
+          adminName: clampStr(userProfile?.ign || userProfile?.displayName || 'Admin', 80),
+          targetUserId: 'system_config',
+          targetUserName: 'Rank Rules Config',
+          action: 'ConfigUpdate',
+          reason: clampStr(
+            `Updated DR formula: 1st +${next.firstPlaceDelta}, Win +${next.matchWinBonus}, Loss ${next.verifiedLossDelta}, MVP +${next.mvpBonus}`,
+            240,
+          ),
+          drBefore: 0,
+          drAfter: 0,
+          tierBefore: 'IRON',
+          tierAfter: 'IRON',
+          referenceId: 'default',
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        showToast('Rank DR rules configuration saved.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'rank_config/default');
+      }
+    },
+    [user, isAdmin, rankConfig, userProfile, showToast],
+  );
+
+  const processVerifiedTournamentRating = useCallback(
+    async (payload: {
+      tournament: Tournament;
+      participants: Array<{
+        userId: string;
+        ign: string;
+        ffUid: string;
+        placement: number;
+        wonMatch: boolean;
+        lostMatch: boolean;
+        kills: number;
+        isMvp: boolean;
+        customDelta?: number;
+      }>;
+      mvpUserId?: string;
+      mvpIgn?: string;
+    }) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const seasonId = activeSeason?.id || 'season_1';
+      const nowMs = Date.now();
+      const weekKey = getWeekKey(nowMs);
+      const monthKey = getMonthKey(nowMs);
+      const verifRef = doc(db, 'match_verifications', payload.tournament.id);
+      const adminDisplay = clampStr(userProfile?.ign || userProfile?.displayName || 'Admin', 80) || 'Admin';
+
+      try {
+        let processedCount = 0;
+
+        await runTransaction(db, async (tx) => {
+          const verifSnap = await tx.get(verifRef);
+          const currentVerif = verifSnap.exists() ? (verifSnap.data() as MatchResultVerification) : null;
+          const gate = canModifyCompetitiveRating({
+            actorIsAdmin: isAdmin,
+            verificationStatus: currentVerif?.status,
+          });
+          if (!gate.ok) {
+            throw new Error(gate.reason || 'Match verification blocked.');
+          }
+          if (currentVerif?.status === 'Verified') {
+            throw new Error('Duplicate rating processing blocked: this tournament is already verified.');
+          }
+
+          const uniqueParticipants = payload.participants.filter(
+            (p, idx, arr) => p.userId && arr.findIndex((x) => x.userId === p.userId) === idx,
+          );
+          if (uniqueParticipants.length === 0) {
+            throw new Error('At least one linked player account is required.');
+          }
+
+          const snapshots = await Promise.all(
+            uniqueParticipants.map(async (p) => {
+              const ledgerId = `rt_${payload.tournament.id}_${seasonId}_${p.userId}`.slice(0, 128);
+              const ledgerRef = doc(db, 'rating_history', ledgerId);
+              const rankRef = doc(db, 'rank_profiles', p.userId);
+              const userRef = doc(db, 'users', p.userId);
+              const [ledgerSnap, rankSnap, userSnap] = await Promise.all([
+                tx.get(ledgerRef),
+                tx.get(rankRef),
+                tx.get(userRef),
+              ]);
+              return { p, ledgerId, ledgerRef, rankRef, ledgerSnap, rankSnap, userSnap };
+            }),
+          );
+
+          const computedParticipants: MatchParticipantRatingPayload[] = [];
+          const otherEligiblePool = rankProfiles.filter(
+            (rp) =>
+              !uniqueParticipants.some((u) => u.userId === rp.uid) &&
+              isEligibleForDeeNexLegend(rp, rankConfig, nowMs),
+          ).length;
+
+          for (const rec of snapshots) {
+            if (rec.ledgerSnap.exists()) {
+              continue; // Strict idempotency skip
+            }
+            const uData = rec.userSnap.exists() ? (rec.userSnap.data() as UserProfile) : null;
+            const existingRank: RankProfile = rec.rankSnap.exists()
+              ? (rec.rankSnap.data() as RankProfile)
+              : buildInitialRankProfile({
+                  uid: rec.p.userId,
+                  displayName: clampStr(uData?.displayName || rec.p.ign || 'Player', 80),
+                  ign: clampStr(uData?.ign || rec.p.ign || '', 40),
+                  username: clampStr(uData?.username || rec.p.ign || 'player', 40),
+                  photoURL: clampStr(uData?.photoURL || ASSETS.defaultAvatar, 500),
+                  seasonId,
+                  nowMs,
+                });
+
+            const delta =
+              typeof rec.p.customDelta === 'number' && Number.isFinite(rec.p.customDelta)
+                ? Math.trunc(rec.p.customDelta)
+                : calculateParticipantDrDelta(
+                    {
+                      placement: rec.p.placement,
+                      wonMatch: rec.p.wonMatch,
+                      lostMatch: rec.p.lostMatch,
+                      kills: rec.p.kills,
+                      isMvp: rec.p.isMvp || rec.p.userId === payload.mvpUserId,
+                    },
+                    rankConfig,
+                  );
+
+            const isMvpFlag = Boolean(rec.p.isMvp || rec.p.userId === payload.mvpUserId);
+            const drBefore = existingRank.dr || 0;
+            const drAfter = Math.max(0, drBefore + delta);
+            const nextVerifiedCount = (existingRank.verifiedTournaments || 0) + 1;
+            const nextWinsCount =
+              (existingRank.verifiedWins || 0) + (rec.p.placement === 1 || rec.p.wonMatch ? 1 : 0);
+            const nextMvpCount = (existingRank.verifiedMvps || 0) + (isMvpFlag ? 1 : 0);
+
+            const candidateEligible = isEligibleForDeeNexLegend(
+              {
+                dr: drAfter,
+                verifiedTournaments: nextVerifiedCount,
+                isBanned: existingRank.isBanned,
+                lastMatchVerifiedAtMs: nowMs,
+                legendExceptionGranted: existingRank.legendExceptionGranted,
+              },
+              rankConfig,
+              nowMs,
+            );
+            const qualifiesTop100 =
+              candidateEligible && otherEligiblePool < rankConfig.legendMaxSlots;
+            const resolved = resolveRankFromDr(drAfter, {
+              qualifyForLegend: qualifiesTop100,
+              legendMinDr: rankConfig.legendMinDr,
+            });
+
+            const highestBetter =
+              compareRanks(
+                { tier: resolved.tier, division: resolved.division, dr: drAfter },
+                {
+                  tier: existingRank.highestTier,
+                  division: existingRank.highestDivision,
+                  dr: existingRank.highestDr,
+                },
+              ) > 0;
+            const nextHighestTier = highestBetter ? resolved.tier : existingRank.highestTier;
+            const nextHighestDiv = highestBetter ? resolved.division : existingRank.highestDivision;
+            const nextHighestDr = Math.max(existingRank.highestDr || 0, drAfter);
+            const cosmetics = getUnlockedCosmeticsForTier(nextHighestTier, {
+              frames: existingRank.unlockedFrames,
+              nameplates: existingRank.unlockedNameplates,
+              badges: existingRank.unlockedBadges,
+            });
+
+            const nextWeekly =
+              existingRank.weeklyKey === weekKey
+                ? (existingRank.weeklyDrDelta || 0) + delta
+                : delta;
+            const nextMonthly =
+              existingRank.monthlyKey === monthKey
+                ? (existingRank.monthlyDrDelta || 0) + delta
+                : delta;
+
+            tx.set(rec.rankRef, {
+              ...existingRank,
+              uid: rec.p.userId,
+              displayName: clampStr(uData?.displayName || existingRank.displayName || rec.p.ign, 80) || 'Player',
+              ign: clampStr(uData?.ign || rec.p.ign || existingRank.ign, 40),
+              username: clampStr(uData?.username || existingRank.username || 'player', 40) || 'player',
+              photoURL: clampStr(uData?.photoURL || existingRank.photoURL || ASSETS.defaultAvatar, 500),
+              dr: drAfter,
+              tier: resolved.tier,
+              division: resolved.division,
+              highestDr: nextHighestDr,
+              highestTier: nextHighestTier,
+              highestDivision: nextHighestDiv,
+              seasonId,
+              weeklyDrDelta: nextWeekly,
+              weeklyKey: weekKey,
+              monthlyDrDelta: nextMonthly,
+              monthlyKey: monthKey,
+              seasonDr: Math.max(0, (existingRank.seasonDr || 0) + delta),
+              verifiedTournaments: nextVerifiedCount,
+              verifiedWins: nextWinsCount,
+              verifiedMvps: nextMvpCount,
+              lifetimeTournaments: (existingRank.lifetimeTournaments || 0) + 1,
+              lifetimeWins:
+                (existingRank.lifetimeWins || 0) + (rec.p.placement === 1 || rec.p.wonMatch ? 1 : 0),
+              lifetimeMvps: (existingRank.lifetimeMvps || 0) + (isMvpFlag ? 1 : 0),
+              isLegendEligible: candidateEligible,
+              legendRankPosition: qualifiesTop100 ? existingRank.legendRankPosition || 1 : 0,
+              unlockedFrames: cosmetics.unlockedFrames,
+              unlockedNameplates: cosmetics.unlockedNameplates,
+              unlockedBadges: cosmetics.unlockedBadges,
+              lastMatchVerifiedAtMs: nowMs,
+              createdAt: rec.rankSnap.exists() ? existingRank.createdAt || serverTimestamp() : serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+
+            tx.set(rec.ledgerRef, {
+              id: rec.ledgerId,
+              idempotencyKey: rec.ledgerId,
+              userId: rec.p.userId,
+              userName: clampStr(rec.p.ign || existingRank.displayName || 'Player', 80) || 'Player',
+              tournamentId: payload.tournament.id,
+              tournamentTitle: clampStr(payload.tournament.title, 120),
+              seasonId,
+              eventType: isMvpFlag
+                ? 'MvpBonus'
+                : rec.p.placement > 0
+                  ? 'TournamentPlacement'
+                  : rec.p.lostMatch
+                    ? 'VerifiedLoss'
+                    : 'MatchWin',
+              drBefore,
+              drDelta: delta,
+              drAfter,
+              tierBefore: existingRank.tier,
+              divisionBefore: existingRank.division,
+              tierAfter: resolved.tier,
+              divisionAfter: resolved.division,
+              placementRank: Math.max(0, Math.trunc(rec.p.placement || 0)),
+              isMvp: isMvpFlag,
+              kills: Math.max(0, Math.trunc(rec.p.kills || 0)),
+              verifiedBy: user.uid,
+              note: clampStr(
+                `${payload.tournament.title} · ${rec.p.placement > 0 ? `#${rec.p.placement}` : rec.p.wonMatch ? 'Win' : rec.p.lostMatch ? 'Loss' : 'Verified'}${isMvpFlag ? ' · MVP' : ''}`,
+                200,
+              ),
+              createdAt: serverTimestamp(),
+            });
+
+            const rankMoved =
+              resolved.tier !== existingRank.tier || resolved.division !== existingRank.division;
+            if (rankMoved) {
+              const rhId = `rh_${payload.tournament.id}_${rec.p.userId}`.slice(0, 128);
+              tx.set(doc(db, 'rank_history', rhId), {
+                id: rhId,
+                userId: rec.p.userId,
+                seasonId,
+                previousTier: existingRank.tier,
+                previousDivision: existingRank.division,
+                newTier: resolved.tier,
+                newDivision: resolved.division,
+                drAtTransition: drAfter,
+                reason: clampStr(`${payload.tournament.title} verified match result`, 160),
+                referenceId: payload.tournament.id,
+                createdAt: serverTimestamp(),
+              });
+            }
+
+            const notifId = `rntf_${payload.tournament.id}_${rec.p.userId}`.slice(0, 128);
+            const promoted =
+              compareRanks(
+                { tier: resolved.tier, division: resolved.division },
+                { tier: existingRank.tier, division: existingRank.division },
+              ) > 0;
+            tx.set(doc(db, 'users', rec.p.userId, 'notifications', notifId), {
+              id: notifId,
+              userId: rec.p.userId,
+              category: promoted ? 'rank_up' : 'rank_update',
+              title: promoted
+                ? `Rank Up: ${formatRankName(resolved.tier, resolved.division)}`
+                : `DR ${delta >= 0 ? `+${delta}` : delta} Verified`,
+              message: `${payload.tournament.title} verified (${delta >= 0 ? `+${delta}` : delta} DR -> ${drAfter} DR · ${formatRankName(resolved.tier, resolved.division)}).`,
+              referenceId: payload.tournament.id,
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+
+            computedParticipants.push({
+              userId: rec.p.userId,
+              ign: clampStr(rec.p.ign || existingRank.ign || existingRank.displayName, 40) || 'Player',
+              ffUid: (rec.p.ffUid || '').trim(),
+              placement: Math.max(0, Math.trunc(rec.p.placement || 0)),
+              wonMatch: Boolean(rec.p.wonMatch),
+              lostMatch: Boolean(rec.p.lostMatch),
+              kills: Math.max(0, Math.trunc(rec.p.kills || 0)),
+              isMvp: isMvpFlag,
+              drDelta: delta,
+            });
+            processedCount += 1;
+          }
+
+          if (processedCount === 0) {
+            throw new Error('Duplicate processing blocked: all participants already received verified DR for this tournament.');
+          }
+
+          tx.set(verifRef, {
+            id: payload.tournament.id,
+            tournamentId: payload.tournament.id,
+            tournamentTitle: clampStr(payload.tournament.title, 120),
+            seasonId,
+            status: 'Verified',
+            mvpUserId: clampStr(payload.mvpUserId || '', 128),
+            mvpIgn: clampStr(payload.mvpIgn || '', 60),
+            disputeReason: '',
+            participants: computedParticipants,
+            processedBy: user.uid,
+            processedAtMs: nowMs,
+            createdAt: currentVerif?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const auditId = generateTxGroupId('RAUD');
+          tx.set(doc(db, 'rank_audit_logs', auditId), {
+            id: auditId,
+            adminUid: user.uid,
+            adminName: adminDisplay,
+            targetUserId: payload.tournament.id,
+            targetUserName: clampStr(payload.tournament.title, 80),
+            action: 'DisputeResolution',
+            reason: clampStr(
+              `Verified DR awarded to ${processedCount} participants${payload.mvpIgn ? ` · MVP ${payload.mvpIgn}` : ''}`,
+              240,
+            ),
+            drBefore: 0,
+            drAfter: processedCount,
+            tierBefore: 'IRON',
+            tierAfter: 'IRON',
+            referenceId: payload.tournament.id,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        showToast(
+          `Verified DeeNex Rating updated for ${processedCount} participant${processedCount > 1 ? 's' : ''}.`,
+          'success',
+        );
+      } catch (err) {
+        if (err instanceof Error && (err.message.includes('Duplicate') || err.message.includes('Disputed') || err.message.includes('Invalidated'))) {
+          showToast(err.message, 'error');
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `match_verifications/${payload.tournament.id}`);
+      }
+    },
+    [user, isAdmin, activeSeason, userProfile, rankProfiles, rankConfig, showToast],
+  );
+
+  const updateMatchVerificationStatus = useCallback(
+    async (tournamentId: string, status: VerificationStatus, reason: string) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const tourney = tournaments.find((t) => t.id === tournamentId);
+      const cleanReason = clampStr(reason, 240);
+      if ((status === 'Disputed' || status === 'Invalidated') && cleanReason.length < 4) {
+        throw new Error('Provide a clear reason (min 4 characters) to dispute or invalidate a match.');
+      }
+
+      const verifRef = doc(db, 'match_verifications', tournamentId);
+      try {
+        const snap = await getDoc(verifRef);
+        const existing = snap.exists() ? (snap.data() as MatchResultVerification) : null;
+        const batch = writeBatch(db);
+        batch.set(verifRef, {
+          id: tournamentId,
+          tournamentId,
+          tournamentTitle: clampStr(existing?.tournamentTitle || tourney?.title || tournamentId, 120),
+          seasonId: existing?.seasonId || activeSeason?.id || 'season_1',
+          status,
+          mvpUserId: existing?.mvpUserId || '',
+          mvpIgn: existing?.mvpIgn || '',
+          disputeReason: cleanReason,
+          participants: existing?.participants || [],
+          processedBy: user.uid,
+          processedAtMs: Date.now(),
+          createdAt: existing?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const auditId = generateTxGroupId('RAUD');
+        batch.set(doc(db, 'rank_audit_logs', auditId), {
+          id: auditId,
+          adminUid: user.uid,
+          adminName: clampStr(userProfile?.ign || userProfile?.displayName || 'Admin', 80),
+          targetUserId: tournamentId,
+          targetUserName: clampStr(tourney?.title || tournamentId, 80),
+          action: 'DisputeResolution',
+          reason: clampStr(`Status set to ${status}: ${cleanReason || 'Reviewed'}`, 240),
+          drBefore: 0,
+          drAfter: 0,
+          tierBefore: 'IRON',
+          tierAfter: 'IRON',
+          referenceId: tournamentId,
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        showToast(`Match verification status updated to ${status}.`, 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `match_verifications/${tournamentId}`);
+      }
+    },
+    [user, isAdmin, tournaments, activeSeason, userProfile, showToast],
+  );
+
+  const adminAdjustPlayerRating = useCallback(
+    async (payload: { targetUid: string; drDelta: number; reason: string }) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const delta = Math.trunc(Number(payload.drDelta));
+      const cleanReason = clampStr(payload.reason, 240);
+      if (!delta || cleanReason.length < 5) {
+        throw new Error('Non-zero DR delta and an audit reason (min 5 chars) are required.');
+      }
+      const seasonId = activeSeason?.id || 'season_1';
+      const nowMs = Date.now();
+      const weekKey = getWeekKey(nowMs);
+      const monthKey = getMonthKey(nowMs);
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const rankRef = doc(db, 'rank_profiles', payload.targetUid);
+          const userRef = doc(db, 'users', payload.targetUid);
+          const [rankSnap, userSnap] = await Promise.all([tx.get(rankRef), tx.get(userRef)]);
+          const uData = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
+          const existing: RankProfile = rankSnap.exists()
+            ? (rankSnap.data() as RankProfile)
+            : buildInitialRankProfile({
+                uid: payload.targetUid,
+                displayName: clampStr(uData?.displayName || 'Player', 80),
+                ign: clampStr(uData?.ign || '', 40),
+                username: clampStr(uData?.username || 'player', 40),
+                photoURL: clampStr(uData?.photoURL || ASSETS.defaultAvatar, 500),
+                seasonId,
+                nowMs,
+              });
+
+          const drBefore = existing.dr || 0;
+          const drAfter = Math.max(0, drBefore + delta);
+          const resolved = resolveRankFromDr(drAfter, {
+            qualifyForLegend:
+              existing.legendExceptionGranted && drAfter >= rankConfig.legendMinDr,
+            legendMinDr: rankConfig.legendMinDr,
+          });
+          const highestBetter =
+            compareRanks(
+              { tier: resolved.tier, division: resolved.division, dr: drAfter },
+              { tier: existing.highestTier, division: existing.highestDivision, dr: existing.highestDr },
+            ) > 0;
+          const nextHighestTier = highestBetter ? resolved.tier : existing.highestTier;
+          const nextHighestDiv = highestBetter ? resolved.division : existing.highestDivision;
+          const nextHighestDr = Math.max(existing.highestDr || 0, drAfter);
+          const cosmetics = getUnlockedCosmeticsForTier(nextHighestTier, {
+            frames: existing.unlockedFrames,
+            nameplates: existing.unlockedNameplates,
+            badges: existing.unlockedBadges,
+          });
+
+          tx.set(rankRef, {
+            ...existing,
+            dr: drAfter,
+            tier: resolved.tier,
+            division: resolved.division,
+            highestDr: nextHighestDr,
+            highestTier: nextHighestTier,
+            highestDivision: nextHighestDiv,
+            seasonDr: Math.max(0, (existing.seasonDr || 0) + delta),
+            weeklyDrDelta: existing.weeklyKey === weekKey ? (existing.weeklyDrDelta || 0) + delta : delta,
+            weeklyKey: weekKey,
+            monthlyDrDelta: existing.monthlyKey === monthKey ? (existing.monthlyDrDelta || 0) + delta : delta,
+            monthlyKey: monthKey,
+            unlockedFrames: cosmetics.unlockedFrames,
+            unlockedNameplates: cosmetics.unlockedNameplates,
+            unlockedBadges: cosmetics.unlockedBadges,
+            createdAt: rankSnap.exists() ? existing.createdAt || serverTimestamp() : serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const entryId = generateTxGroupId('RADJ');
+          tx.set(doc(db, 'rating_history', entryId), {
+            id: entryId,
+            idempotencyKey: entryId,
+            userId: payload.targetUid,
+            userName: clampStr(existing.ign || existing.displayName || 'Player', 80),
+            tournamentId: 'admin_adjustment',
+            tournamentTitle: 'Audited DR Correction',
+            seasonId,
+            eventType: 'AdminCorrection',
+            drBefore,
+            drDelta: delta,
+            drAfter,
+            tierBefore: existing.tier,
+            divisionBefore: existing.division,
+            tierAfter: resolved.tier,
+            divisionAfter: resolved.division,
+            placementRank: 0,
+            isMvp: false,
+            kills: 0,
+            verifiedBy: user.uid,
+            note: cleanReason,
+            createdAt: serverTimestamp(),
+          });
+
+          if (resolved.tier !== existing.tier || resolved.division !== existing.division) {
+            const rhId = generateTxGroupId('RHIS');
+            tx.set(doc(db, 'rank_history', rhId), {
+              id: rhId,
+              userId: payload.targetUid,
+              seasonId,
+              previousTier: existing.tier,
+              previousDivision: existing.division,
+              newTier: resolved.tier,
+              newDivision: resolved.division,
+              drAtTransition: drAfter,
+              reason: clampStr(cleanReason, 160),
+              referenceId: entryId,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          const auditId = generateTxGroupId('RAUD');
+          tx.set(doc(db, 'rank_audit_logs', auditId), {
+            id: auditId,
+            adminUid: user.uid,
+            adminName: clampStr(userProfile?.ign || userProfile?.displayName || 'Admin', 80),
+            targetUserId: payload.targetUid,
+            targetUserName: clampStr(existing.ign || existing.displayName || 'Player', 80),
+            action: 'AdminRatingAdjustment',
+            reason: cleanReason,
+            drBefore,
+            drAfter,
+            tierBefore: existing.tier,
+            tierAfter: resolved.tier,
+            referenceId: entryId,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        showToast('Audited DR adjustment applied.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `rank_profiles/${payload.targetUid}`);
+      }
+    },
+    [user, isAdmin, activeSeason, rankConfig, userProfile, showToast],
+  );
+
+  const adminGrantLegendException = useCallback(
+    async (payload: { targetUid: string; reason: string }) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const target = rankProfiles.find((p) => p.uid === payload.targetUid);
+      if (!target) throw new Error('Player rank profile not found.');
+
+      const check = canGrantLegendException({
+        actorIsAdmin: isAdmin,
+        profile: target,
+        auditReason: payload.reason,
+        config: rankConfig,
+      });
+      if (!check.ok) {
+        showToast(check.reason || 'Legend eligibility requirements not met.', 'error');
+        throw new Error(check.reason);
+      }
+
+      const cleanReason = clampStr(payload.reason, 240);
+      const cosmetics = getUnlockedCosmeticsForTier('DEENEX_LEGEND', {
+        frames: target.unlockedFrames,
+        nameplates: target.unlockedNameplates,
+        badges: target.unlockedBadges,
+      });
+
+      try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'rank_profiles', target.uid), {
+          legendExceptionGranted: true,
+          isLegendEligible: true,
+          tier: 'DEENEX_LEGEND',
+          division: '',
+          highestTier: 'DEENEX_LEGEND',
+          highestDivision: '',
+          unlockedFrames: cosmetics.unlockedFrames,
+          unlockedNameplates: cosmetics.unlockedNameplates,
+          unlockedBadges: cosmetics.unlockedBadges,
+          updatedAt: serverTimestamp(),
+        });
+
+        const auditId = generateTxGroupId('RLGD');
+        batch.set(doc(db, 'rank_audit_logs', auditId), {
+          id: auditId,
+          adminUid: user.uid,
+          adminName: clampStr(userProfile?.ign || userProfile?.displayName || 'Admin', 80),
+          targetUserId: target.uid,
+          targetUserName: clampStr(target.ign || target.displayName, 80),
+          action: 'LegendAuditedException',
+          reason: cleanReason,
+          drBefore: target.dr,
+          drAfter: target.dr,
+          tierBefore: target.tier,
+          tierAfter: 'DEENEX_LEGEND',
+          referenceId: target.uid,
+          createdAt: serverTimestamp(),
+        });
+
+        const rhId = generateTxGroupId('RHIS');
+        batch.set(doc(db, 'rank_history', rhId), {
+          id: rhId,
+          userId: target.uid,
+          seasonId: activeSeason?.id || target.seasonId,
+          previousTier: target.tier,
+          previousDivision: target.division,
+          newTier: 'DEENEX_LEGEND',
+          newDivision: '',
+          drAtTransition: target.dr,
+          reason: clampStr(`Audited Legend Exception: ${cleanReason}`, 160),
+          referenceId: auditId,
+          createdAt: serverTimestamp(),
+        });
+
+        await batch.commit();
+        showToast('Audited DeeNex Legend exception recorded.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `rank_profiles/${target.uid}`);
+      }
+    },
+    [user, isAdmin, rankProfiles, rankConfig, userProfile, activeSeason, showToast],
+  );
+
+  const createOrUpdateSeason = useCallback(
+    async (payload: {
+      id: string;
+      name: string;
+      seasonNumber: number;
+      status: 'Active' | 'Upcoming' | 'Ended';
+      startDate: string;
+      endDate: string;
+      badgeLabel: string;
+    }) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const cleanId = payload.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+      try {
+        const batch = writeBatch(db);
+        if (payload.status === 'Active') {
+          for (const s of seasons) {
+            if (s.id !== cleanId && s.status === 'Active') {
+              batch.update(doc(db, 'seasons', s.id), {
+                status: 'Ended',
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+        const existing = seasons.find((s) => s.id === cleanId);
+        batch.set(doc(db, 'seasons', cleanId), {
+          id: cleanId,
+          name: clampStr(payload.name, 80),
+          seasonNumber: Math.max(1, Math.trunc(payload.seasonNumber)),
+          status: payload.status,
+          startDate: clampStr(payload.startDate, 40),
+          endDate: clampStr(payload.endDate, 40),
+          badgeId: `badge_${cleanId}`,
+          badgeLabel: clampStr(payload.badgeLabel, 64),
+          softResetCompleted: existing?.softResetCompleted || false,
+          createdBy: existing?.createdBy || user.uid,
+          createdAt: existing?.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        showToast(`Season "${payload.name}" saved.`, 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `seasons/${cleanId}`);
+      }
+    },
+    [user, isAdmin, seasons, showToast],
+  );
+
+  const closeSeasonAndSoftReset = useCallback(
+    async (payload: {
+      endingSeasonId: string;
+      nextSeasonName: string;
+      nextSeasonStartDate: string;
+      nextSeasonEndDate: string;
+    }) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const ending = seasons.find((s) => s.id === payload.endingSeasonId) || activeSeason;
+      if (!ending) throw new Error('Ending season not found.');
+      const nextNum = (ending.seasonNumber || 1) + 1;
+      const nextSeasonId = `season_${nextNum}`;
+
+      try {
+        const batch = writeBatch(db);
+        const sortedStandings = [...rankProfiles].sort((a, b) => b.dr - a.dr);
+
+        sortedStandings.forEach((profile, idx) => {
+          const snapId = `${ending.id}_${profile.uid}`;
+          const badgeEarned = `${ending.badgeLabel} · ${formatRankName(profile.tier, profile.division, profile.legendRankPosition)}`;
+          batch.set(doc(db, 'season_snapshots', snapId), {
+            id: snapId,
+            seasonId: ending.id,
+            seasonName: clampStr(ending.name, 80),
+            userId: profile.uid,
+            displayName: clampStr(profile.displayName, 80),
+            ign: clampStr(profile.ign, 40),
+            finalDr: profile.dr,
+            finalTier: profile.tier,
+            finalDivision: profile.division,
+            finalRankPosition: idx + 1,
+            verifiedTournaments: profile.verifiedTournaments,
+            verifiedWins: profile.verifiedWins,
+            badgeAwarded: clampStr(badgeEarned, 80),
+            createdAt: serverTimestamp(),
+          });
+
+          const resetProfile = applySeasonSoftResetToProfile(
+            profile,
+            nextSeasonId,
+            badgeEarned,
+            rankConfig,
+          );
+          batch.update(doc(db, 'rank_profiles', profile.uid), {
+            dr: resetProfile.dr,
+            seasonDr: resetProfile.seasonDr,
+            weeklyDrDelta: 0,
+            monthlyDrDelta: 0,
+            seasonId: nextSeasonId,
+            tier: resetProfile.tier,
+            division: resetProfile.division,
+            legendRankPosition: 0,
+            legendExceptionGranted: false,
+            isLegendEligible: false,
+            verifiedTournaments: 0,
+            verifiedWins: 0,
+            verifiedMvps: 0,
+            seasonalBadges: resetProfile.seasonalBadges,
+            updatedAt: serverTimestamp(),
+          });
+
+          const rhId = `rh_reset_${ending.id}_${profile.uid}`.slice(0, 128);
+          batch.set(doc(db, 'rank_history', rhId), {
+            id: rhId,
+            userId: profile.uid,
+            seasonId: nextSeasonId,
+            previousTier: profile.tier,
+            previousDivision: profile.division,
+            newTier: resetProfile.tier,
+            newDivision: resetProfile.division,
+            drAtTransition: resetProfile.dr,
+            reason: clampStr(`Soft Reset from ${ending.name}`, 160),
+            referenceId: ending.id,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        batch.update(doc(db, 'seasons', ending.id), {
+          status: 'Ended',
+          softResetCompleted: true,
+          updatedAt: serverTimestamp(),
+        });
+
+        batch.set(doc(db, 'seasons', nextSeasonId), {
+          id: nextSeasonId,
+          name: clampStr(payload.nextSeasonName || `Season ${nextNum}`, 80),
+          seasonNumber: nextNum,
+          status: 'Active',
+          startDate: clampStr(payload.nextSeasonStartDate, 40),
+          endDate: clampStr(payload.nextSeasonEndDate, 40),
+          badgeId: `badge_${nextSeasonId}`,
+          badgeLabel: `S${nextNum} Competitor`,
+          softResetCompleted: false,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const auditId = generateTxGroupId('RSEA');
+        batch.set(doc(db, 'rank_audit_logs', auditId), {
+          id: auditId,
+          adminUid: user.uid,
+          adminName: clampStr(userProfile?.ign || userProfile?.displayName || 'Admin', 80),
+          targetUserId: ending.id,
+          targetUserName: clampStr(ending.name, 80),
+          action: 'SeasonSoftReset',
+          reason: clampStr(
+            `Closed ${ending.name}, snapshotted ${sortedStandings.length} players, launched ${nextSeasonId}`,
+            240,
+          ),
+          drBefore: 0,
+          drAfter: sortedStandings.length,
+          tierBefore: 'IRON',
+          tierAfter: 'IRON',
+          referenceId: nextSeasonId,
+          createdAt: serverTimestamp(),
+        });
+
+        await batch.commit();
+        showToast(
+          `Season closed! ${sortedStandings.length} snapshots archived & Season ${nextNum} started.`,
+          'success',
+        );
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `seasons/${ending.id}`);
+      }
+    },
+    [user, isAdmin, seasons, activeSeason, rankProfiles, rankConfig, userProfile, showToast],
   );
 
   const seedStarterData = useCallback(async () => {
@@ -3733,6 +4978,27 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleUserBan,
         setUserAdminAccess,
         seedStarterData,
+        rankProfiles,
+        myRankProfile,
+        ratingHistory,
+        allRatingHistory,
+        rankHistory,
+        seasons,
+        activeSeason,
+        seasonSnapshots,
+        rankConfig,
+        matchVerifications,
+        rankAuditLogs,
+        activeRankUpModal,
+        dismissRankUpModal,
+        equipRankCosmetic,
+        saveRankConfig,
+        processVerifiedTournamentRating,
+        updateMatchVerificationStatus,
+        adminAdjustPlayerRating,
+        adminGrantLegendException,
+        createOrUpdateSeason,
+        closeSeasonAndSoftReset,
       }}
     >
       {children}

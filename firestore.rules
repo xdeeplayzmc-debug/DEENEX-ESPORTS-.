@@ -205,7 +205,10 @@ service cloud.firestore {
         isValidId(data.targetUserId) &&
         data.targetUserName is string && data.targetUserName.size() >= 1 && data.targetUserName.size() <= 80 &&
         data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
-        data.category in ['DemoCredit', 'WithdrawalSim', 'WalletAdjustment', 'WalletStatus', 'Security'] &&
+        data.category in [
+          'DemoCredit', 'WithdrawalSim', 'WalletAdjustment', 'WalletStatus', 'Security',
+          'RankAdjustment', 'SeasonReset', 'LegendException'
+        ] &&
         data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
         data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 10000000 &&
         data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
@@ -284,7 +287,7 @@ service cloud.firestore {
         data.category in [
           'demo_credit_added', 'payment_sent', 'payment_received', 'payment_failed',
           'withdrawal_submitted', 'withdrawal_approved', 'withdrawal_rejected',
-          'qr_expired', 'security_warning'
+          'qr_expired', 'security_warning', 'rank_up', 'rank_update'
         ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
@@ -553,6 +556,280 @@ service cloud.firestore {
         data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 10000000 &&
         data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
         data.note is string && data.note.size() >= 1 && data.note.size() <= 160 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRankTier(t) {
+      return t in [
+        'IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM',
+        'DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER', 'DEENEX_LEGEND'
+      ];
+    }
+
+    function isValidRankDivision(d) {
+      return d in ['V', 'IV', 'III', 'II', 'I', ''];
+    }
+
+    function isValidRankConfig(data) {
+      return data.keys().hasAll([
+          'id', 'firstPlaceDelta', 'secondPlaceDelta', 'thirdPlaceDelta',
+          'participationDelta', 'matchWinBonus', 'verifiedLossDelta', 'mvpBonus',
+          'killPointDelta', 'maxKillBonusPerMatch', 'legendMinDr', 'legendMinTournaments',
+          'legendActiveWindowDays', 'legendMaxSlots', 'softResetKeepRatio',
+          'softResetBaseDr', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'firstPlaceDelta', 'secondPlaceDelta', 'thirdPlaceDelta',
+          'participationDelta', 'matchWinBonus', 'verifiedLossDelta', 'mvpBonus',
+          'killPointDelta', 'maxKillBonusPerMatch', 'legendMinDr', 'legendMinTournaments',
+          'legendActiveWindowDays', 'legendMaxSlots', 'softResetKeepRatio',
+          'softResetBaseDr', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.firstPlaceDelta is number && data.firstPlaceDelta >= 0 && data.firstPlaceDelta <= 1000 &&
+        data.secondPlaceDelta is number && data.secondPlaceDelta >= 0 && data.secondPlaceDelta <= 1000 &&
+        data.thirdPlaceDelta is number && data.thirdPlaceDelta >= 0 && data.thirdPlaceDelta <= 1000 &&
+        data.participationDelta is number && data.participationDelta >= -500 && data.participationDelta <= 500 &&
+        data.matchWinBonus is number && data.matchWinBonus >= 0 && data.matchWinBonus <= 500 &&
+        data.verifiedLossDelta is number && data.verifiedLossDelta >= -500 && data.verifiedLossDelta <= 100 &&
+        data.mvpBonus is number && data.mvpBonus >= 0 && data.mvpBonus <= 500 &&
+        data.killPointDelta is number && data.killPointDelta >= 0 && data.killPointDelta <= 100 &&
+        data.maxKillBonusPerMatch is number && data.maxKillBonusPerMatch >= 0 && data.maxKillBonusPerMatch <= 500 &&
+        data.legendMinDr is number && data.legendMinDr >= 4500 && data.legendMinDr <= 20000 &&
+        data.legendMinTournaments is int && data.legendMinTournaments >= 1 && data.legendMinTournaments <= 1000 &&
+        data.legendActiveWindowDays is int && data.legendActiveWindowDays >= 1 && data.legendActiveWindowDays <= 365 &&
+        data.legendMaxSlots is int && data.legendMaxSlots >= 1 && data.legendMaxSlots <= 100 &&
+        data.softResetKeepRatio is number && data.softResetKeepRatio >= 0.1 && data.softResetKeepRatio <= 0.95 &&
+        data.softResetBaseDr is number && data.softResetBaseDr >= 0 && data.softResetBaseDr <= 3000 &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRankProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'ign', 'username', 'photoURL',
+          'dr', 'tier', 'division', 'highestDr', 'highestTier', 'highestDivision',
+          'seasonId', 'weeklyDrDelta', 'weeklyKey', 'monthlyDrDelta', 'monthlyKey',
+          'seasonDr', 'verifiedTournaments', 'verifiedWins', 'verifiedMvps',
+          'lifetimeTournaments', 'lifetimeWins', 'lifetimeMvps',
+          'isLegendEligible', 'legendRankPosition', 'legendExceptionGranted',
+          'equippedFrame', 'equippedNameplate', 'equippedBadge',
+          'unlockedFrames', 'unlockedNameplates', 'unlockedBadges', 'seasonalBadges',
+          'isBanned', 'lastMatchVerifiedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'ign', 'username', 'photoURL',
+          'dr', 'tier', 'division', 'highestDr', 'highestTier', 'highestDivision',
+          'seasonId', 'weeklyDrDelta', 'weeklyKey', 'monthlyDrDelta', 'monthlyKey',
+          'seasonDr', 'verifiedTournaments', 'verifiedWins', 'verifiedMvps',
+          'lifetimeTournaments', 'lifetimeWins', 'lifetimeMvps',
+          'isLegendEligible', 'legendRankPosition', 'legendExceptionGranted',
+          'equippedFrame', 'equippedNameplate', 'equippedBadge',
+          'unlockedFrames', 'unlockedNameplates', 'unlockedBadges', 'seasonalBadges',
+          'isBanned', 'lastMatchVerifiedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.ign is string && data.ign.size() <= 40 &&
+        data.username is string && data.username.size() <= 40 &&
+        data.photoURL is string && data.photoURL.size() <= 500 &&
+        data.dr is int && data.dr >= 0 && data.dr <= 100000 &&
+        isValidRankTier(data.tier) &&
+        isValidRankDivision(data.division) &&
+        data.highestDr is int && data.highestDr >= 0 && data.highestDr <= 100000 &&
+        isValidRankTier(data.highestTier) &&
+        isValidRankDivision(data.highestDivision) &&
+        isValidId(data.seasonId) &&
+        data.weeklyDrDelta is int && data.weeklyDrDelta >= -100000 && data.weeklyDrDelta <= 100000 &&
+        data.weeklyKey is string && data.weeklyKey.size() >= 4 && data.weeklyKey.size() <= 20 &&
+        data.monthlyDrDelta is int && data.monthlyDrDelta >= -100000 && data.monthlyDrDelta <= 100000 &&
+        data.monthlyKey is string && data.monthlyKey.size() >= 4 && data.monthlyKey.size() <= 20 &&
+        data.seasonDr is int && data.seasonDr >= 0 && data.seasonDr <= 100000 &&
+        data.verifiedTournaments is int && data.verifiedTournaments >= 0 && data.verifiedTournaments <= 100000 &&
+        data.verifiedWins is int && data.verifiedWins >= 0 && data.verifiedWins <= 100000 &&
+        data.verifiedMvps is int && data.verifiedMvps >= 0 && data.verifiedMvps <= 100000 &&
+        data.lifetimeTournaments is int && data.lifetimeTournaments >= 0 && data.lifetimeTournaments <= 100000 &&
+        data.lifetimeWins is int && data.lifetimeWins >= 0 && data.lifetimeWins <= 100000 &&
+        data.lifetimeMvps is int && data.lifetimeMvps >= 0 && data.lifetimeMvps <= 100000 &&
+        data.isLegendEligible is bool &&
+        data.legendRankPosition is int && data.legendRankPosition >= 0 && data.legendRankPosition <= 100 &&
+        data.legendExceptionGranted is bool &&
+        data.equippedFrame is string && data.equippedFrame.size() >= 1 && data.equippedFrame.size() <= 64 &&
+        data.equippedNameplate is string && data.equippedNameplate.size() >= 1 && data.equippedNameplate.size() <= 64 &&
+        data.equippedBadge is string && data.equippedBadge.size() >= 1 && data.equippedBadge.size() <= 64 &&
+        data.unlockedFrames is list && data.unlockedFrames.size() >= 1 && data.unlockedFrames.size() <= 30 && data.unlockedFrames[0] is string &&
+        data.unlockedNameplates is list && data.unlockedNameplates.size() >= 1 && data.unlockedNameplates.size() <= 30 && data.unlockedNameplates[0] is string &&
+        data.unlockedBadges is list && data.unlockedBadges.size() >= 1 && data.unlockedBadges.size() <= 30 && data.unlockedBadges[0] is string &&
+        data.seasonalBadges is list && data.seasonalBadges.size() <= 40 && (data.seasonalBadges.size() == 0 || data.seasonalBadges[0] is string) &&
+        data.isBanned is bool &&
+        data.lastMatchVerifiedAtMs is int && data.lastMatchVerifiedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRatingHistoryEntry(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'userId', 'userName', 'tournamentId', 'tournamentTitle',
+          'seasonId', 'eventType', 'drBefore', 'drDelta', 'drAfter',
+          'tierBefore', 'divisionBefore', 'tierAfter', 'divisionAfter',
+          'placementRank', 'isMvp', 'kills', 'verifiedBy', 'note', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'idempotencyKey', 'userId', 'userName', 'tournamentId', 'tournamentTitle',
+          'seasonId', 'eventType', 'drBefore', 'drDelta', 'drAfter',
+          'tierBefore', 'divisionBefore', 'tierAfter', 'divisionAfter',
+          'placementRank', 'isMvp', 'kills', 'verifiedBy', 'note', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.idempotencyKey) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        isValidId(data.tournamentId) &&
+        data.tournamentTitle is string && data.tournamentTitle.size() >= 1 && data.tournamentTitle.size() <= 120 &&
+        isValidId(data.seasonId) &&
+        data.eventType in [
+          'TournamentPlacement', 'MatchWin', 'VerifiedLoss', 'MvpBonus',
+          'DisputeAdjustment', 'AdminCorrection', 'SeasonSoftReset', 'LegendException'
+        ] &&
+        data.drBefore is int && data.drBefore >= 0 && data.drBefore <= 100000 &&
+        data.drDelta is int && data.drDelta >= -100000 && data.drDelta <= 100000 &&
+        data.drAfter is int && data.drAfter >= 0 && data.drAfter <= 100000 &&
+        isValidRankTier(data.tierBefore) &&
+        isValidRankDivision(data.divisionBefore) &&
+        isValidRankTier(data.tierAfter) &&
+        isValidRankDivision(data.divisionAfter) &&
+        data.placementRank is int && data.placementRank >= 0 && data.placementRank <= 500 &&
+        data.isMvp is bool &&
+        data.kills is int && data.kills >= 0 && data.kills <= 500 &&
+        isValidId(data.verifiedBy) &&
+        data.note is string && data.note.size() >= 1 && data.note.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRankHistoryEntry(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'seasonId', 'previousTier', 'previousDivision',
+          'newTier', 'newDivision', 'drAtTransition', 'reason', 'referenceId', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'seasonId', 'previousTier', 'previousDivision',
+          'newTier', 'newDivision', 'drAtTransition', 'reason', 'referenceId', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidId(data.seasonId) &&
+        isValidRankTier(data.previousTier) &&
+        isValidRankDivision(data.previousDivision) &&
+        isValidRankTier(data.newTier) &&
+        isValidRankDivision(data.newDivision) &&
+        data.drAtTransition is int && data.drAtTransition >= 0 && data.drAtTransition <= 100000 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160 &&
+        isValidId(data.referenceId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMatchResultVerification(data) {
+      return data.keys().hasAll([
+          'id', 'tournamentId', 'tournamentTitle', 'seasonId', 'status',
+          'mvpUserId', 'mvpIgn', 'disputeReason', 'participants',
+          'processedBy', 'processedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tournamentId', 'tournamentTitle', 'seasonId', 'status',
+          'mvpUserId', 'mvpIgn', 'disputeReason', 'participants',
+          'processedBy', 'processedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.tournamentId) &&
+        data.tournamentTitle is string && data.tournamentTitle.size() >= 1 && data.tournamentTitle.size() <= 120 &&
+        isValidId(data.seasonId) &&
+        data.status in ['Pending', 'Verified', 'Disputed', 'Invalidated'] &&
+        data.mvpUserId is string && data.mvpUserId.size() <= 128 &&
+        data.mvpIgn is string && data.mvpIgn.size() <= 60 &&
+        data.disputeReason is string && data.disputeReason.size() <= 240 &&
+        data.participants is list && data.participants.size() <= 100 && (data.participants.size() == 0 || data.participants[0] is map) &&
+        isValidId(data.processedBy) &&
+        data.processedAtMs is int && data.processedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSeasonRecord(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'seasonNumber', 'status', 'startDate', 'endDate',
+          'badgeId', 'badgeLabel', 'softResetCompleted', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'seasonNumber', 'status', 'startDate', 'endDate',
+          'badgeId', 'badgeLabel', 'softResetCompleted', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.seasonNumber is int && data.seasonNumber >= 1 && data.seasonNumber <= 1000 &&
+        data.status in ['Active', 'Upcoming', 'Ended'] &&
+        data.startDate is string && data.startDate.size() >= 4 && data.startDate.size() <= 40 &&
+        data.endDate is string && data.endDate.size() >= 4 && data.endDate.size() <= 40 &&
+        data.badgeId is string && data.badgeId.size() >= 2 && data.badgeId.size() <= 64 &&
+        data.badgeLabel is string && data.badgeLabel.size() >= 2 && data.badgeLabel.size() <= 64 &&
+        data.softResetCompleted is bool &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSeasonSnapshot(data) {
+      return data.keys().hasAll([
+          'id', 'seasonId', 'seasonName', 'userId', 'displayName', 'ign',
+          'finalDr', 'finalTier', 'finalDivision', 'finalRankPosition',
+          'verifiedTournaments', 'verifiedWins', 'badgeAwarded', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'seasonId', 'seasonName', 'userId', 'displayName', 'ign',
+          'finalDr', 'finalTier', 'finalDivision', 'finalRankPosition',
+          'verifiedTournaments', 'verifiedWins', 'badgeAwarded', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.seasonId) &&
+        data.seasonName is string && data.seasonName.size() >= 1 && data.seasonName.size() <= 80 &&
+        isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.ign is string && data.ign.size() <= 40 &&
+        data.finalDr is int && data.finalDr >= 0 && data.finalDr <= 100000 &&
+        isValidRankTier(data.finalTier) &&
+        isValidRankDivision(data.finalDivision) &&
+        data.finalRankPosition is int && data.finalRankPosition >= 0 && data.finalRankPosition <= 100000 &&
+        data.verifiedTournaments is int && data.verifiedTournaments >= 0 && data.verifiedTournaments <= 100000 &&
+        data.verifiedWins is int && data.verifiedWins >= 0 && data.verifiedWins <= 100000 &&
+        data.badgeAwarded is string && data.badgeAwarded.size() >= 1 && data.badgeAwarded.size() <= 80 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRankAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'adminUid', 'adminName', 'targetUserId', 'targetUserName',
+          'action', 'reason', 'drBefore', 'drAfter', 'tierBefore', 'tierAfter',
+          'referenceId', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'adminUid', 'adminName', 'targetUserId', 'targetUserName',
+          'action', 'reason', 'drBefore', 'drAfter', 'tierBefore', 'tierAfter',
+          'referenceId', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.adminUid) &&
+        data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 80 &&
+        isValidId(data.targetUserId) &&
+        data.targetUserName is string && data.targetUserName.size() >= 1 && data.targetUserName.size() <= 80 &&
+        data.action in [
+          'AdminRatingAdjustment', 'LegendAuditedException',
+          'DisputeResolution', 'SeasonSoftReset', 'ConfigUpdate'
+        ] &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 240 &&
+        data.drBefore is int && data.drBefore >= 0 && data.drBefore <= 100000 &&
+        data.drAfter is int && data.drAfter >= 0 && data.drAfter <= 100000 &&
+        isValidRankTier(data.tierBefore) &&
+        isValidRankTier(data.tierAfter) &&
+        isValidId(data.referenceId) &&
         data.createdAt is timestamp;
     }
 
@@ -1189,6 +1466,168 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(announcementId);
+    }
+
+    // Competitive Rank System Config (Admin-configurable DR rules & Legend thresholds)
+    match /rank_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create, update: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'default' &&
+        isValidRankConfig(incoming()) &&
+        incoming().id == configId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Competitive Player Rank Profiles (zero PII; players can only initialize baseline 0 DR & equip unlocked cosmetics)
+    match /rank_profiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isValidRankProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().dr == 0 &&
+            incoming().tier == 'IRON' &&
+            incoming().division == 'V' &&
+            incoming().highestDr == 0 &&
+            incoming().highestTier == 'IRON' &&
+            incoming().highestDivision == 'V' &&
+            incoming().weeklyDrDelta == 0 &&
+            incoming().monthlyDrDelta == 0 &&
+            incoming().seasonDr == 0 &&
+            incoming().verifiedTournaments == 0 &&
+            incoming().verifiedWins == 0 &&
+            incoming().verifiedMvps == 0 &&
+            incoming().lifetimeTournaments == 0 &&
+            incoming().lifetimeWins == 0 &&
+            incoming().lifetimeMvps == 0 &&
+            incoming().isLegendEligible == false &&
+            incoming().legendRankPosition == 0 &&
+            incoming().legendExceptionGranted == false &&
+            incoming().isBanned == false &&
+            incoming().lastMatchVerifiedAtMs == 0
+          )
+        );
+      allow update: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isValidRankProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'ign', 'username', 'photoURL',
+              'equippedFrame', 'equippedNameplate', 'equippedBadge', 'updatedAt'
+            ]) &&
+            incoming().equippedFrame in existing().unlockedFrames &&
+            incoming().equippedNameplate in existing().unlockedNameplates &&
+            incoming().equippedBadge in existing().unlockedBadges
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Immutable DeeNex Rating (DR) ledger preventing duplicate match result processing
+    match /rating_history/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() &&
+        isValidId(entryId) &&
+        isValidRatingHistoryEntry(incoming()) &&
+        incoming().id == entryId &&
+        incoming().verifiedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Immutable rank promotion/demotion milestones
+    match /rank_history/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() &&
+        isValidId(entryId) &&
+        isValidRankHistoryEntry(incoming()) &&
+        incoming().id == entryId &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Admin-verified match rating & dispute gate per tournament
+    match /match_verifications/{tournamentId} {
+      allow get: if isValidId(tournamentId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(tournamentId) &&
+        isValidMatchResultVerification(incoming()) &&
+        incoming().id == tournamentId &&
+        incoming().tournamentId == tournamentId &&
+        incoming().processedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(tournamentId) &&
+        isValidMatchResultVerification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().tournamentId == existing().tournamentId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(tournamentId);
+    }
+
+    // Competitive Seasons catalog
+    match /seasons/{seasonId} {
+      allow get: if isValidId(seasonId);
+      allow list: if true;
+      allow create: if isAdmin() &&
+        isValidId(seasonId) &&
+        isValidSeasonRecord(incoming()) &&
+        incoming().id == seasonId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(seasonId) &&
+        isValidSeasonRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(seasonId);
+    }
+
+    // Immutable End-of-Season Rank Snapshots
+    match /season_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId);
+      allow list: if true;
+      allow create: if isAdmin() &&
+        isValidId(snapshotId) &&
+        isValidSeasonSnapshot(incoming()) &&
+        incoming().id == snapshotId &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Immutable Rank Admin Audit Logs (exceptions, corrections, soft resets)
+    match /rank_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(logId) &&
+        isValidRankAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }
