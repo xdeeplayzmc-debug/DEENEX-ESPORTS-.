@@ -12,6 +12,8 @@ export type AppTab =
   | 'lobby'
   | 'rewards'
   | 'profile'
+  | 'referrals'
+  | 'missions'
   | 'guidelines'
   | 'admin';
 
@@ -27,7 +29,9 @@ export type WalletTxType =
   | 'TransferSent'
   | 'TransferReceived'
   | 'WithdrawalSim'
-  | 'WithdrawalRefund';
+  | 'WithdrawalRefund'
+  | 'ReferralReward'
+  | 'MissionReward';
 
 export type LedgerTransactionType =
   | 'DemoCredit'
@@ -39,7 +43,9 @@ export type LedgerTransactionType =
   | 'MatchReward'
   | 'Refund'
   | 'AdminCredit'
-  | 'AdminCorrection';
+  | 'AdminCorrection'
+  | 'ReferralReward'
+  | 'MissionReward';
 
 export type LedgerTransactionStatus =
   | 'Completed'
@@ -90,6 +96,12 @@ export interface UserProfile {
   totalWins: number;
   totalEarnings: number;
   isBanned: boolean;
+  referralCode?: string;
+  referredByUid?: string;
+  referredByCode?: string;
+  xp?: number;
+  level?: number;
+  lastMissionClaimId?: string;
   createdAt?: Timestamp | unknown;
   updatedAt?: Timestamp | unknown;
 }
@@ -175,7 +187,9 @@ export interface AdminAuditLog {
     | 'Security'
     | 'RankAdjustment'
     | 'SeasonReset'
-    | 'LegendException';
+    | 'LegendException'
+    | 'ReferralAdjustment'
+    | 'MissionAdjustment';
   amount: number;
   balanceBefore: number;
   balanceAfter: number;
@@ -218,7 +232,9 @@ export type WalletNotificationCategory =
   | 'qr_expired'
   | 'security_warning'
   | 'rank_up'
-  | 'rank_update';
+  | 'rank_update'
+  | 'referral_reward'
+  | 'mission_reward';
 
 export interface UserWalletNotification {
   id: string;
@@ -592,4 +608,145 @@ export interface RankAuditLog {
   referenceId: string;
   createdAt?: Timestamp | unknown;
 }
+
+// ==========================================
+// DEENEX ESPORTS REFERRAL SYSTEM
+// ==========================================
+
+export type ReferralStatus = 'Pending' | 'Successful' | 'Rejected' | 'Expired';
+export type ReferralAttributionSource = 'web_link' | 'pwa_link' | 'play_install_referrer';
+
+export interface ReferralCodeClaim {
+  code: string;
+  ownerUid: string;
+  ownerName: string;
+  active: boolean;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface ReferralConfig {
+  id: string; // 'default'
+  rewardCoins: number;
+  rewardXp: number;
+  requireEmailVerified: boolean;
+  requireProfileComplete: boolean;
+  requireTournamentJoin: boolean;
+  expiryWindowDays: number;
+  maxDailyReferralsPerUser: number;
+  isActive: boolean;
+  updatedBy: string;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface ReferralEligibilityChecks {
+  emailVerified: boolean;
+  profileCompleted: boolean;
+  tournamentJoined: boolean;
+}
+
+export interface ReferralRecord {
+  id: string; // referredUid — enforces 1 referral owner per new account
+  referrerUid: string;
+  referrerName: string;
+  referrerCode: string;
+  referredUid: string;
+  referredName: string;
+  referredIgn: string;
+  status: ReferralStatus;
+  attributionSource: ReferralAttributionSource;
+  deviceFingerprintHash: string;
+  eligibilityChecks: ReferralEligibilityChecks;
+  rewardCoins: number;
+  rewardXp: number;
+  fraudFlag: boolean;
+  fraudReason: string;
+  expiresAtMs: number;
+  verifiedBy: string;
+  processedAtMs: number;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface ReferralTransaction {
+  id: string; // ref_tx_{referredUid}
+  idempotencyKey: string;
+  referralId: string;
+  referrerUid: string;
+  referrerName: string;
+  referredUid: string;
+  referredName: string;
+  coinsCredited: number;
+  xpCredited: number;
+  status: 'Completed' | 'Reversed';
+  processedBy: string;
+  note: string;
+  createdAt?: Timestamp | unknown;
+}
+
+// ==========================================
+// DEENEX ESPORTS DAILY & WEEKLY MISSIONS
+// ==========================================
+
+export type MissionFrequency = 'daily' | 'weekly';
+
+export type MissionConditionType =
+  | 'complete_profile'
+  | 'join_tournament'
+  | 'complete_verified_tournament'
+  | 'win_verified_match'
+  | 'refer_new_player';
+
+export interface MissionDefinition {
+  id: string;
+  title: string;
+  description: string;
+  frequency: MissionFrequency;
+  conditionType: MissionConditionType;
+  targetCount: number;
+  rewardCoins: number;
+  rewardXp: number;
+  rewardCosmeticId: string;
+  rewardCosmeticLabel: string;
+  iconKey: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdBy: string;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface MissionProgress {
+  id: string; // {userId}_{missionId}_{periodKey}
+  userId: string;
+  missionId: string;
+  frequency: MissionFrequency;
+  periodKey: string;
+  periodEpoch: number;
+  progressCount: number;
+  targetCount: number;
+  completed: boolean;
+  proofRefId: string;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface MissionClaim {
+  id: string; // mc_{userId}_{missionId}_{periodKey}
+  idempotencyKey: string;
+  userId: string;
+  userName: string;
+  missionId: string;
+  missionTitle: string;
+  frequency: MissionFrequency;
+  conditionType: MissionConditionType;
+  periodKey: string;
+  periodEpoch: number;
+  proofRefId: string;
+  rewardCoins: number;
+  rewardXp: number;
+  rewardCosmeticId: string;
+  rewardCosmeticLabel: string;
+  claimedBy: string;
+  createdAt?: Timestamp | unknown;
+}
+
 

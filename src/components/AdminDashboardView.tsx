@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   FileSearch,
+  Gift,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -34,6 +35,7 @@ import {
   Trash2,
   Trophy,
   Unlock,
+  UserPlus,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -41,6 +43,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS, BANNER_PRESETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
 import { AdminRanksPanel } from './AdminRanksPanel';
+import { AdminReferralsMissionsPanel } from './AdminReferralsMissionsPanel';
 import {
   AdminAuditLog,
   AdminWalletAction,
@@ -73,6 +76,8 @@ type AdminSection =
   | 'announcements'
   | 'results'
   | 'ranks'
+  | 'referrals'
+  | 'missions'
   | 'users';
 
 function formatLogDateTime(ts: unknown): { dateStr: string; timeStr: string } {
@@ -129,6 +134,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     allWithdrawalRequests,
     allUsers,
     adminUids,
+    allReferrals,
+    missions,
     results,
     announcements,
     signInWithGoogle,
@@ -856,6 +863,12 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { key: 'announcements', label: 'Notifications', icon: BellRing },
     { key: 'results', label: 'Results & Rewards', icon: Trophy },
     { key: 'ranks', label: 'Ranks & Seasons', icon: Crown },
+    {
+      key: 'referrals',
+      label: `Referrals (${allReferrals.filter((r) => r.status === 'Pending').length})`,
+      icon: UserPlus,
+    },
+    { key: 'missions', label: `Missions (${missions.length})`, icon: Gift },
     { key: 'users', label: `Users (${allUsers.length})`, icon: Users },
   ];
 
@@ -3573,6 +3586,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       )}
 
       {section === 'ranks' && <AdminRanksPanel />}
+      {section === 'referrals' && <AdminReferralsMissionsPanel mode="referrals" />}
+      {section === 'missions' && <AdminReferralsMissionsPanel mode="missions" />}
         </motion.div>
       </AnimatePresence>
     </div>

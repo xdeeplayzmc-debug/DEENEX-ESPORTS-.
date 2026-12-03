@@ -49,6 +49,10 @@ service cloud.firestore {
       return ('walletBalance' in data && data.walletBalance is number) ? data.walletBalance : 0;
     }
 
+    function userXp(data) {
+      return ('xp' in data && data.xp is int) ? data.xp : 0;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll([
           'uid', 'displayName', 'ign', 'ffUid', 'photoURL',
@@ -58,6 +62,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'displayName', 'username', 'ign', 'ffUid', 'photoURL', 'walletBalance',
           'totalJoined', 'totalWins', 'totalEarnings', 'isBanned',
+          'referralCode', 'referredByUid', 'referredByCode', 'xp', 'level', 'lastMissionClaimId',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
@@ -71,6 +76,12 @@ service cloud.firestore {
         data.totalWins is int && data.totalWins >= 0 && data.totalWins <= 100000 &&
         data.totalEarnings is number && data.totalEarnings >= 0 && data.totalEarnings <= 100000000 &&
         data.isBanned is bool &&
+        (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() >= 6 && data.referralCode.size() <= 16 && data.referralCode.matches('^[A-Z0-9]+$'))) &&
+        (!('referredByUid' in data) || (data.referredByUid is string && data.referredByUid.size() <= 128)) &&
+        (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 16)) &&
+        (!('xp' in data) || (data.xp is int && data.xp >= 0 && data.xp <= 100000000)) &&
+        (!('level' in data) || (data.level is int && data.level >= 1 && data.level <= 10000)) &&
+        (!('lastMissionClaimId' in data) || (data.lastMissionClaimId is string && data.lastMissionClaimId.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -120,7 +131,7 @@ service cloud.firestore {
         data.type in [
           'DemoCredit', 'TransferSent', 'TransferReceived', 'WithdrawalSim',
           'WithdrawalRefund', 'EntryFee', 'MatchReward', 'Refund',
-          'AdminCredit', 'AdminCorrection'
+          'AdminCredit', 'AdminCorrection', 'ReferralReward', 'MissionReward'
         ] &&
         data.direction in ['credit', 'debit', 'neutral'] &&
         data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
@@ -207,7 +218,8 @@ service cloud.firestore {
         data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
         data.category in [
           'DemoCredit', 'WithdrawalSim', 'WalletAdjustment', 'WalletStatus', 'Security',
-          'RankAdjustment', 'SeasonReset', 'LegendException'
+          'RankAdjustment', 'SeasonReset', 'LegendException',
+          'ReferralAdjustment', 'MissionAdjustment'
         ] &&
         data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
         data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 10000000 &&
@@ -287,7 +299,8 @@ service cloud.firestore {
         data.category in [
           'demo_credit_added', 'payment_sent', 'payment_received', 'payment_failed',
           'withdrawal_submitted', 'withdrawal_approved', 'withdrawal_rejected',
-          'qr_expired', 'security_warning', 'rank_up', 'rank_update'
+          'qr_expired', 'security_warning', 'rank_up', 'rank_update',
+          'referral_reward', 'mission_reward'
         ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
@@ -525,7 +538,7 @@ service cloud.firestore {
         data.type in [
           'EntryFee', 'MatchReward', 'Refund', 'AdminCredit', 'AdminCorrection',
           'Prize', 'Adjustment', 'DemoCredit', 'TransferSent', 'TransferReceived',
-          'WithdrawalSim', 'WithdrawalRefund'
+          'WithdrawalSim', 'WithdrawalRefund', 'ReferralReward', 'MissionReward'
         ] &&
         data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
         data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 10000000 &&
@@ -833,7 +846,300 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    // Users collection (Virtual DNex Coins balance & profile stats)
+    function isValidReferralCodeClaim(data) {
+      return data.keys().hasAll(['code', 'ownerUid', 'ownerName', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'ownerUid', 'ownerName', 'active', 'createdAt']) &&
+        data.code is string && data.code.size() >= 6 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9]+$') &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+        data.active is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReferralConfig(data) {
+      return data.keys().hasAll([
+          'id', 'rewardCoins', 'rewardXp', 'requireEmailVerified',
+          'requireProfileComplete', 'requireTournamentJoin', 'expiryWindowDays',
+          'maxDailyReferralsPerUser', 'isActive', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'rewardCoins', 'rewardXp', 'requireEmailVerified',
+          'requireProfileComplete', 'requireTournamentJoin', 'expiryWindowDays',
+          'maxDailyReferralsPerUser', 'isActive', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.id == 'default' &&
+        data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000 &&
+        data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 100000 &&
+        data.requireEmailVerified is bool &&
+        data.requireProfileComplete is bool &&
+        data.requireTournamentJoin is bool &&
+        data.expiryWindowDays is int && data.expiryWindowDays >= 1 && data.expiryWindowDays <= 365 &&
+        data.maxDailyReferralsPerUser is int && data.maxDailyReferralsPerUser >= 1 && data.maxDailyReferralsPerUser <= 1000 &&
+        data.isActive is bool &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEligibilityChecks(c) {
+      return c is map &&
+        c.keys().hasAll(['emailVerified', 'profileCompleted', 'tournamentJoined']) &&
+        c.keys().hasOnly(['emailVerified', 'profileCompleted', 'tournamentJoined']) &&
+        c.emailVerified is bool &&
+        c.profileCompleted is bool &&
+        c.tournamentJoined is bool;
+    }
+
+    function isValidReferralRecord(data) {
+      return data.keys().hasAll([
+          'id', 'referrerUid', 'referrerName', 'referrerCode',
+          'referredUid', 'referredName', 'referredIgn', 'status',
+          'attributionSource', 'deviceFingerprintHash', 'eligibilityChecks',
+          'rewardCoins', 'rewardXp', 'fraudFlag', 'fraudReason',
+          'expiresAtMs', 'verifiedBy', 'processedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'referrerUid', 'referrerName', 'referrerCode',
+          'referredUid', 'referredName', 'referredIgn', 'status',
+          'attributionSource', 'deviceFingerprintHash', 'eligibilityChecks',
+          'rewardCoins', 'rewardXp', 'fraudFlag', 'fraudReason',
+          'expiresAtMs', 'verifiedBy', 'processedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.referrerUid) &&
+        data.referrerName is string && data.referrerName.size() >= 1 && data.referrerName.size() <= 80 &&
+        data.referrerCode is string && data.referrerCode.size() >= 6 && data.referrerCode.size() <= 16 && data.referrerCode.matches('^[A-Z0-9]+$') &&
+        isValidId(data.referredUid) &&
+        data.referredName is string && data.referredName.size() >= 1 && data.referredName.size() <= 80 &&
+        data.referredIgn is string && data.referredIgn.size() <= 40 &&
+        data.status in ['Pending', 'Successful', 'Rejected', 'Expired'] &&
+        data.attributionSource in ['web_link', 'pwa_link', 'play_install_referrer'] &&
+        data.deviceFingerprintHash is string && data.deviceFingerprintHash.size() >= 1 && data.deviceFingerprintHash.size() <= 64 &&
+        isValidEligibilityChecks(data.eligibilityChecks) &&
+        data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000 &&
+        data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 100000 &&
+        data.fraudFlag is bool &&
+        data.fraudReason is string && data.fraudReason.size() <= 240 &&
+        data.expiresAtMs is int && data.expiresAtMs > 0 &&
+        data.verifiedBy is string && data.verifiedBy.size() <= 128 &&
+        data.processedAtMs is int && data.processedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReferralTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'referralId', 'referrerUid', 'referrerName',
+          'referredUid', 'referredName', 'coinsCredited', 'xpCredited',
+          'status', 'processedBy', 'note', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'idempotencyKey', 'referralId', 'referrerUid', 'referrerName',
+          'referredUid', 'referredName', 'coinsCredited', 'xpCredited',
+          'status', 'processedBy', 'note', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.idempotencyKey) &&
+        isValidId(data.referralId) &&
+        isValidId(data.referrerUid) &&
+        data.referrerName is string && data.referrerName.size() >= 1 && data.referrerName.size() <= 80 &&
+        isValidId(data.referredUid) &&
+        data.referredName is string && data.referredName.size() >= 1 && data.referredName.size() <= 80 &&
+        data.coinsCredited is int && data.coinsCredited >= 0 && data.coinsCredited <= 100000 &&
+        data.xpCredited is int && data.xpCredited >= 0 && data.xpCredited <= 100000 &&
+        data.status in ['Completed', 'Reversed'] &&
+        isValidId(data.processedBy) &&
+        data.note is string && data.note.size() >= 1 && data.note.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMissionDefinition(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'frequency', 'conditionType',
+          'targetCount', 'rewardCoins', 'rewardXp', 'rewardCosmeticId',
+          'rewardCosmeticLabel', 'iconKey', 'isActive', 'sortOrder',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'frequency', 'conditionType',
+          'targetCount', 'rewardCoins', 'rewardXp', 'rewardCosmeticId',
+          'rewardCosmeticLabel', 'iconKey', 'isActive', 'sortOrder',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+        data.description is string && data.description.size() >= 4 && data.description.size() <= 240 &&
+        data.frequency in ['daily', 'weekly'] &&
+        data.conditionType in [
+          'complete_profile', 'join_tournament', 'complete_verified_tournament',
+          'win_verified_match', 'refer_new_player'
+        ] &&
+        data.targetCount is int && data.targetCount >= 1 && data.targetCount <= 100 &&
+        data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000 &&
+        data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 100000 &&
+        data.rewardCosmeticId is string && data.rewardCosmeticId.size() <= 64 &&
+        data.rewardCosmeticLabel is string && data.rewardCosmeticLabel.size() <= 80 &&
+        data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 32 &&
+        data.isActive is bool &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMissionProgress(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'missionId', 'frequency', 'periodKey',
+          'periodEpoch', 'progressCount', 'targetCount', 'completed',
+          'proofRefId', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userId', 'missionId', 'frequency', 'periodKey',
+          'periodEpoch', 'progressCount', 'targetCount', 'completed',
+          'proofRefId', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        isValidId(data.missionId) &&
+        data.frequency in ['daily', 'weekly'] &&
+        data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 24 &&
+        data.periodEpoch is int && data.periodEpoch >= 1 &&
+        data.progressCount is int && data.progressCount >= 0 && data.progressCount <= 1000 &&
+        data.targetCount is int && data.targetCount >= 1 && data.targetCount <= 100 &&
+        data.completed is bool &&
+        data.proofRefId is string && data.proofRefId.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMissionClaim(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'userId', 'userName', 'missionId',
+          'missionTitle', 'frequency', 'conditionType', 'periodKey',
+          'periodEpoch', 'proofRefId', 'rewardCoins', 'rewardXp',
+          'rewardCosmeticId', 'rewardCosmeticLabel', 'claimedBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'idempotencyKey', 'userId', 'userName', 'missionId',
+          'missionTitle', 'frequency', 'conditionType', 'periodKey',
+          'periodEpoch', 'proofRefId', 'rewardCoins', 'rewardXp',
+          'rewardCosmeticId', 'rewardCosmeticLabel', 'claimedBy', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.idempotencyKey) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        isValidId(data.missionId) &&
+        data.missionTitle is string && data.missionTitle.size() >= 1 && data.missionTitle.size() <= 100 &&
+        data.frequency in ['daily', 'weekly'] &&
+        data.conditionType in [
+          'complete_profile', 'join_tournament', 'complete_verified_tournament',
+          'win_verified_match', 'refer_new_player'
+        ] &&
+        data.periodKey is string && data.periodKey.size() >= 4 && data.periodKey.size() <= 24 &&
+        data.periodEpoch is int && data.periodEpoch >= 1 &&
+        isValidId(data.proofRefId) &&
+        data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000 &&
+        data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 100000 &&
+        data.rewardCosmeticId is string && data.rewardCosmeticId.size() <= 64 &&
+        data.rewardCosmeticLabel is string && data.rewardCosmeticLabel.size() <= 80 &&
+        isValidId(data.claimedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function currentIstDayEpoch() {
+      return int((request.time.toMillis() + 19800000) / 86400000);
+    }
+
+    function currentIstWeekEpoch() {
+      return int((int((request.time.toMillis() + 19800000) / 86400000) + 3) / 7);
+    }
+
+    function isTsInClaimPeriod(tsMs, freq, epoch) {
+      return (freq == 'daily' && int((tsMs + 19800000) / 86400000) == epoch) ||
+        (freq == 'weekly' && int((int((tsMs + 19800000) / 86400000) + 3) / 7) == epoch);
+    }
+
+    function isValidVerifiedMissionProof(claim) {
+      return exists(/databases/$(database)/documents/missions/$(claim.missionId)) &&
+        get(/databases/$(database)/documents/missions/$(claim.missionId)).data.isActive == true &&
+        get(/databases/$(database)/documents/missions/$(claim.missionId)).data.frequency == claim.frequency &&
+        get(/databases/$(database)/documents/missions/$(claim.missionId)).data.conditionType == claim.conditionType &&
+        get(/databases/$(database)/documents/missions/$(claim.missionId)).data.rewardCoins == claim.rewardCoins &&
+        get(/databases/$(database)/documents/missions/$(claim.missionId)).data.rewardXp == claim.rewardXp &&
+        get(/databases/$(database)/documents/missions/$(claim.missionId)).data.rewardCosmeticId == claim.rewardCosmeticId &&
+        (
+          (claim.frequency == 'daily' && claim.periodEpoch == currentIstDayEpoch()) ||
+          (claim.frequency == 'weekly' && claim.periodEpoch == currentIstWeekEpoch())
+        ) &&
+        (
+          claim.rewardCoins == 0 ||
+          (
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxId == claim.id
+          )
+        ) &&
+        (
+          (
+            exists(/databases/$(database)/documents/missionProgress/$(request.auth.uid + '_' + claim.missionId + '_' + claim.periodKey)) &&
+            get(/databases/$(database)/documents/missionProgress/$(request.auth.uid + '_' + claim.missionId + '_' + claim.periodKey)).data.completed == true
+          ) ||
+          (
+            get(/databases/$(database)/documents/missions/$(claim.missionId)).data.targetCount == 1 && (
+              (
+                claim.conditionType == 'complete_profile' &&
+                exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.ign.size() >= 2 &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.ffUid.matches('^[0-9]{8,12}$')
+              ) ||
+              (
+                claim.conditionType == 'join_tournament' &&
+                exists(/databases/$(database)/documents/registrations/$(claim.proofRefId + '_' + request.auth.uid)) &&
+                get(/databases/$(database)/documents/registrations/$(claim.proofRefId + '_' + request.auth.uid)).data.status != 'Rejected' &&
+                isTsInClaimPeriod(
+                  get(/databases/$(database)/documents/registrations/$(claim.proofRefId + '_' + request.auth.uid)).data.createdAt.toMillis(),
+                  claim.frequency,
+                  claim.periodEpoch
+                )
+              ) ||
+              (
+                claim.conditionType == 'complete_verified_tournament' &&
+                exists(/databases/$(database)/documents/match_verifications/$(claim.proofRefId)) &&
+                get(/databases/$(database)/documents/match_verifications/$(claim.proofRefId)).data.status == 'Verified' &&
+                exists(/databases/$(database)/documents/registrations/$(claim.proofRefId + '_' + request.auth.uid)) &&
+                isTsInClaimPeriod(
+                  get(/databases/$(database)/documents/match_verifications/$(claim.proofRefId)).data.processedAtMs,
+                  claim.frequency,
+                  claim.periodEpoch
+                )
+              ) ||
+              (
+                claim.conditionType == 'win_verified_match' &&
+                exists(/databases/$(database)/documents/match_verifications/$(claim.proofRefId)) &&
+                get(/databases/$(database)/documents/match_verifications/$(claim.proofRefId)).data.status == 'Verified' &&
+                exists(/databases/$(database)/documents/results/$(claim.proofRefId)) &&
+                get(/databases/$(database)/documents/results/$(claim.proofRefId)).data.firstPlace.userId == request.auth.uid &&
+                isTsInClaimPeriod(
+                  get(/databases/$(database)/documents/match_verifications/$(claim.proofRefId)).data.processedAtMs,
+                  claim.frequency,
+                  claim.periodEpoch
+                )
+              ) ||
+              (
+                claim.conditionType == 'refer_new_player' &&
+                exists(/databases/$(database)/documents/referrals/$(claim.proofRefId)) &&
+                get(/databases/$(database)/documents/referrals/$(claim.proofRefId)).data.referrerUid == request.auth.uid &&
+                get(/databases/$(database)/documents/referrals/$(claim.proofRefId)).data.status == 'Successful' &&
+                isTsInClaimPeriod(
+                  get(/databases/$(database)/documents/referrals/$(claim.proofRefId)).data.processedAtMs,
+                  claim.frequency,
+                  claim.periodEpoch
+                )
+              )
+            )
+          )
+        );
+    }
+
+    // Users collection (Virtual DNex Coins balance, XP/level, referral identity & profile stats)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -848,6 +1154,17 @@ service cloud.firestore {
         incoming().totalJoined == 0 &&
         incoming().totalWins == 0 &&
         incoming().totalEarnings == 0 &&
+        (!('xp' in incoming()) || incoming().xp == 0) &&
+        (!('level' in incoming()) || incoming().level == 1) &&
+        (
+          !('referredByUid' in incoming()) ||
+          incoming().referredByUid == '' ||
+          (
+            isValidId(incoming().referredByUid) &&
+            incoming().referredByUid != request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+          )
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isVerifiedEmail() &&
@@ -857,9 +1174,34 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (isOwner(userId) && !('walletBalance' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'updatedAt']) && incoming().walletBalance == 0) ||
+          (isOwner(userId) && !('referralCode' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['referralCode', 'xp', 'level', 'updatedAt']) && userXp(incoming()) == userXp(existing()) && (!('level' in incoming()) || incoming().level == 1)) ||
+          (isOwner(userId) && !('referralCode' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['referralCode', 'updatedAt'])) ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'ign', 'ffUid', 'photoURL', 'updatedAt'])) ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'updatedAt']) && existsAfter(/databases/$(database)/documents/wallets/$(userId)) && incoming().walletBalance == getAfter(/databases/$(database)/documents/wallets/$(userId)).data.balance) ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['totalJoined', 'walletBalance', 'updatedAt']) && incoming().totalJoined == existing().totalJoined + 1 && incoming().walletBalance is number && incoming().walletBalance >= 0 && incoming().walletBalance <= userWallet(existing())) ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['walletBalance', 'xp', 'level', 'lastMissionClaimId', 'updatedAt']) &&
+            isValidId(incoming().lastMissionClaimId) &&
+            incoming().lastMissionClaimId.matches('^mc_' + userId + '_.*$') &&
+            !exists(/databases/$(database)/documents/missionClaims/$(incoming().lastMissionClaimId)) &&
+            existsAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastMissionClaimId)) &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastMissionClaimId)).data.userId == userId &&
+            incoming().xp == userXp(existing()) + getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastMissionClaimId)).data.rewardXp &&
+            incoming().level == int(incoming().xp / 250) + 1 &&
+            (
+              (
+                getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastMissionClaimId)).data.rewardCoins == 0 &&
+                incoming().walletBalance == userWallet(existing())
+              ) ||
+              (
+                getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastMissionClaimId)).data.rewardCoins > 0 &&
+                existsAfter(/databases/$(database)/documents/wallets/$(userId)) &&
+                getAfter(/databases/$(database)/documents/wallets/$(userId)).data.lastTxId == incoming().lastMissionClaimId &&
+                incoming().walletBalance == getAfter(/databases/$(database)/documents/wallets/$(userId)).data.balance
+              )
+            )
+          ) ||
           isAdmin()
         );
       allow delete: if isAdmin() && isValidId(userId);
@@ -960,6 +1302,15 @@ service cloud.firestore {
               existsAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)) &&
               getAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)).data.entryFeePaid == incoming().amount
             ) ||
+            (
+              isOwner(userId) &&
+              incoming().type == 'MissionReward' &&
+              txId == incoming().referenceId &&
+              txId.matches('^mc_' + request.auth.uid + '_.*$') &&
+              existsAfter(/databases/$(database)/documents/missionClaims/$(txId)) &&
+              getAfter(/databases/$(database)/documents/missionClaims/$(txId)).data.userId == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/missionClaims/$(txId)).data.rewardCoins == incoming().amount
+            ) ||
             isAdmin()
           );
         allow update, delete: if false;
@@ -1053,7 +1404,26 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/registrations/$(getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.referenceId + '_' + userId)) &&
             getAfter(/databases/$(database)/documents/registrations/$(getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.referenceId + '_' + userId)).data.entryFeePaid == (existing().balance - incoming().balance)
           ) ||
-          // 4. Server-verified Admin operations (DemoCredit approval, Withdrawal approval, AdminCredit, Freeze, Tournament payouts/refunds)
+          // 4. Verified Mission Reward credit coupled atomically with MissionClaim & MissionReward ledger record
+          (
+            isOwner(userId) &&
+            existing().status == 'Active' &&
+            !isUserBanned(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'totalCreditsReceived', 'lastTxId', 'lastTxAt', 'updatedAt']) &&
+            incoming().lastTxAt == request.time &&
+            isValidId(incoming().lastTxId) &&
+            incoming().lastTxId.matches('^mc_' + userId + '_.*$') &&
+            !exists(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)) &&
+            existsAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)) &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)).data.rewardCoins > 0 &&
+            incoming().balance == existing().balance + getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)).data.rewardCoins &&
+            incoming().totalCreditsReceived == existing().totalCreditsReceived + getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)).data.rewardCoins &&
+            existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)) &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.type == 'MissionReward' &&
+            getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxId)).data.amount == getAfter(/databases/$(database)/documents/missionClaims/$(incoming().lastTxId)).data.rewardCoins
+          ) ||
+          // 5. Server-verified Admin operations (DemoCredit approval, Withdrawal approval, AdminCredit, ReferralCredit, Freeze, Tournament payouts/refunds)
           isAdmin()
         );
       allow delete: if isAdmin() && isValidId(userId);
@@ -1116,7 +1486,21 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)) &&
             getAfter(/databases/$(database)/documents/registrations/$(incoming().referenceId + '_' + request.auth.uid)).data.entryFeePaid == incoming().amount
           ) ||
-          // Admin transactions (DemoCredit, Withdrawal approval/rejection, MatchReward, Refund, AdminCredit, AdminCorrection)
+          // Mission Reward Credit coupled atomically with MissionClaim + Wallet
+          (
+            isOwner(incoming().userId) &&
+            incoming().type == 'MissionReward' &&
+            incoming().direction == 'credit' &&
+            incoming().status == 'Completed' &&
+            txId == incoming().referenceId &&
+            txId.matches('^mc_' + request.auth.uid + '_.*$') &&
+            existsAfter(/databases/$(database)/documents/missionClaims/$(txId)) &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(txId)).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(txId)).data.rewardCoins == incoming().amount &&
+            existsAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.lastTxId == txId
+          ) ||
+          // Admin transactions (DemoCredit, Withdrawal approval/rejection, MatchReward, ReferralReward, Refund, AdminCredit, AdminCorrection)
           isAdmin()
         );
       allow update: if isVerifiedEmail() &&
@@ -1533,6 +1917,20 @@ service cloud.firestore {
             incoming().equippedFrame in existing().unlockedFrames &&
             incoming().equippedNameplate in existing().unlockedNameplates &&
             incoming().equippedBadge in existing().unlockedBadges
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['unlockedBadges', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)) &&
+            getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId is string &&
+            getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId.matches('^mc_' + userId + '_.*$') &&
+            !exists(/databases/$(database)/documents/missionClaims/$(getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId)) &&
+            existsAfter(/databases/$(database)/documents/missionClaims/$(getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId)) &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId)).data.rewardCosmeticId != '' &&
+            getAfter(/databases/$(database)/documents/missionClaims/$(getAfter(/databases/$(database)/documents/users/$(userId)).data.lastMissionClaimId)).data.rewardCosmeticId in incoming().unlockedBadges &&
+            incoming().unlockedBadges.size() <= existing().unlockedBadges.size() + 1 &&
+            incoming().unlockedBadges.hasAll(existing().unlockedBadges)
           )
         );
       allow delete: if isAdmin() && isValidId(userId);
@@ -1627,6 +2025,160 @@ service cloud.firestore {
         incoming().id == logId &&
         incoming().adminUid == request.auth.uid &&
         incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Referral System Program Config
+    match /referral_config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow create, update: if isAdmin() &&
+        isValidId(configId) &&
+        configId == 'default' &&
+        isValidReferralConfig(incoming()) &&
+        incoming().id == configId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Public-Safe Referral Code Lookup Registry (no player list scraping)
+    match /referralCodes/{code} {
+      allow get: if isValidId(code) && isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isVerifiedEmail() &&
+        isValidId(code) &&
+        isValidReferralCodeClaim(incoming()) &&
+        incoming().code == code &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().active == true &&
+        incoming().createdAt == request.time;
+      allow update, delete: if isAdmin() && isValidId(code);
+    }
+
+    // Single-Owner Referral Attribution Records (keyed strictly by referredUid)
+    match /referrals/{referralId} {
+      allow get: if isValidId(referralId) && (
+        isAdmin() ||
+        (isSignedIn() && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        (resource.data.referrerUid == request.auth.uid || resource.data.referredUid == request.auth.uid)
+      );
+      allow create: if isVerifiedEmail() &&
+        isValidId(referralId) &&
+        isValidReferralRecord(incoming()) &&
+        referralId == request.auth.uid &&
+        incoming().id == referralId &&
+        incoming().referredUid == request.auth.uid &&
+        incoming().referrerUid != request.auth.uid &&
+        incoming().status == 'Pending' &&
+        incoming().rewardCoins == 0 &&
+        incoming().rewardXp == 0 &&
+        incoming().fraudFlag == false &&
+        incoming().verifiedBy == '' &&
+        incoming().processedAtMs == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/referralCodes/$(incoming().referrerCode)) &&
+        get(/databases/$(database)/documents/referralCodes/$(incoming().referrerCode)).data.active == true &&
+        get(/databases/$(database)/documents/referralCodes/$(incoming().referrerCode)).data.ownerUid == incoming().referrerUid &&
+        (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.totalJoined == 0 &&
+            request.time.toMillis() <= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.createdAt.toMillis() + 600000
+          )
+        );
+      allow update: if isAdmin() &&
+        isValidId(referralId) &&
+        isValidReferralRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().referrerUid == existing().referrerUid &&
+        incoming().referredUid == existing().referredUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(referralId);
+    }
+
+    // Immutable Idempotent Referral Payout Ledger (ref_tx_{referredUid})
+    match /referralTransactions/{txId} {
+      allow get: if isValidId(txId) && (
+        isAdmin() ||
+        (isSignedIn() && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        (resource.data.referrerUid == request.auth.uid || resource.data.referredUid == request.auth.uid)
+      );
+      allow create: if isAdmin() &&
+        isValidId(txId) &&
+        isValidReferralTransaction(incoming()) &&
+        incoming().id == txId &&
+        incoming().processedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Daily & Weekly Missions Catalog (Admin-Managed Only)
+    match /missions/{missionId} {
+      allow get: if isValidId(missionId);
+      allow list: if true;
+      allow create: if isAdmin() &&
+        isValidId(missionId) &&
+        isValidMissionDefinition(incoming()) &&
+        incoming().id == missionId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(missionId) &&
+        isValidMissionDefinition(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(missionId);
+    }
+
+    // Per-Player Period-Scoped Mission Progress (Never player-writable)
+    match /missionProgress/{progressId} {
+      allow get: if isValidId(progressId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update: if isAdmin() &&
+        isValidId(progressId) &&
+        isValidMissionProgress(incoming()) &&
+        incoming().id == progressId &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(progressId);
+    }
+
+    // Immutable Idempotent Mission Reward Claim Receipts (mc_{userId}_{missionId}_{periodKey})
+    match /missionClaims/{claimId} {
+      allow get: if isValidId(claimId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedEmail() &&
+        isValidId(claimId) &&
+        isValidMissionClaim(incoming()) &&
+        incoming().id == claimId &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(incoming().userId) &&
+            !isUserBanned(request.auth.uid) &&
+            isWalletActive(request.auth.uid) &&
+            claimId == 'mc_' + request.auth.uid + '_' + incoming().missionId + '_' + incoming().periodKey &&
+            incoming().claimedBy == request.auth.uid &&
+            isValidVerifiedMissionProof(incoming())
+          )
+        );
       allow update, delete: if false;
     }
   }

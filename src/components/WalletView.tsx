@@ -52,11 +52,14 @@ import {
 import { BannerImage } from './BannerImage';
 import { DemoQrCode } from './DemoQrCode';
 
+type WalletSubView = 'overview' | 'add' | 'pay' | 'withdraw' | 'history';
+
 interface WalletViewProps {
   onGoToRegister: () => void;
+  initialSubView?: WalletSubView;
+  subViewKey?: number;
 }
 
-type WalletSubView = 'overview' | 'add' | 'pay' | 'withdraw' | 'history';
 type DateRangePreset = 'all' | 'today' | '7d' | '30d';
 
 interface DisplayTransaction {
@@ -152,6 +155,10 @@ function mapLegacyType(type: WalletTransaction['type']): {
     case 'AdminCredit':
     case 'Adjustment':
       return { ledgerType: 'AdminCredit', direction: 'credit' };
+    case 'ReferralReward':
+      return { ledgerType: 'ReferralReward', direction: 'credit' };
+    case 'MissionReward':
+      return { ledgerType: 'MissionReward', direction: 'credit' };
     case 'MatchReward':
     case 'Prize':
     default:
@@ -177,6 +184,10 @@ function getTypeLabel(type: LedgerTransactionType): string {
       return 'Match Reward';
     case 'Refund':
       return 'Entry Refund';
+    case 'ReferralReward':
+      return 'Referral Bonus';
+    case 'MissionReward':
+      return 'Mission Reward';
     case 'AdminCorrection':
       return 'Admin Correction';
     case 'AdminCredit':
@@ -236,7 +247,11 @@ function getWithdrawalStatusClass(status: WithdrawalRequest['status']): string {
   }
 }
 
-export const WalletView: React.FC<WalletViewProps> = ({ onGoToRegister }) => {
+export const WalletView: React.FC<WalletViewProps> = ({
+  onGoToRegister,
+  initialSubView,
+  subViewKey,
+}) => {
   const {
     user,
     userProfile,
@@ -258,7 +273,13 @@ export const WalletView: React.FC<WalletViewProps> = ({ onGoToRegister }) => {
     authBusy,
   } = useArena();
 
-  const [subView, setSubView] = useState<WalletSubView>('overview');
+  const [subView, setSubView] = useState<WalletSubView>(initialSubView || 'overview');
+
+  useEffect(() => {
+    if (initialSubView) {
+      setSubView(initialSubView);
+    }
+  }, [initialSubView, subViewKey]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 

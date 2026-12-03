@@ -18,11 +18,13 @@ import { BrandLogo } from './components/BrandLogo';
 import { FloatingRoomWindow } from './components/FloatingRoomWindow';
 import { HomeView } from './components/HomeView';
 import { MatchLobbyView } from './components/MatchLobbyView';
+import { MissionsView } from './components/MissionsView';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileView } from './components/ProfileView';
 import { RankUpOverlay } from './components/RankUpOverlay';
 import { RanksView } from './components/RanksView';
+import { ReferralCenterView } from './components/ReferralCenterView';
 import { RegisterView } from './components/RegisterView';
 import { RewardsView } from './components/RewardsView';
 import { SplashScreen } from './components/SplashScreen';
@@ -68,6 +70,8 @@ export default function App() {
   const [floatingRoomOpen, setFloatingRoomOpen] = useState(false);
   const [floatingRoomTid, setFloatingRoomTid] = useState<string | null>(null);
   const [adminEditTournamentId, setAdminEditTournamentId] = useState<string | null>(null);
+  const [walletInitialSubView, setWalletInitialSubView] = useState<'overview' | 'history'>('overview');
+  const [walletSubViewKey, setWalletSubViewKey] = useState(0);
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
@@ -162,6 +166,12 @@ export default function App() {
   const handleTabChange = (tab: AppTab) => {
     setActiveTab(tab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openWalletSubView = (subView: 'overview' | 'history') => {
+    setWalletInitialSubView(subView);
+    setWalletSubViewKey((k) => k + 1);
+    handleTabChange('wallet');
   };
 
   return (
@@ -389,7 +399,11 @@ export default function App() {
             />
           )}
           {activeTab === 'wallet' && (
-            <WalletView onGoToRegister={() => handleTabChange('register')} />
+            <WalletView
+              onGoToRegister={() => handleTabChange('register')}
+              initialSubView={walletInitialSubView}
+              subViewKey={walletSubViewKey}
+            />
           )}
           {activeTab === 'lobby' && (
             <MatchLobbyView
@@ -406,11 +420,28 @@ export default function App() {
           )}
           {activeTab === 'ranks' && <RanksView />}
           {activeTab === 'rewards' && <RewardsView />}
+          {activeTab === 'referrals' && (
+            <ReferralCenterView
+              onBackToProfile={() => handleTabChange('profile')}
+              onGoToWallet={() => openWalletSubView('overview')}
+            />
+          )}
+          {activeTab === 'missions' && (
+            <MissionsView
+              onBackToProfile={() => handleTabChange('profile')}
+              onGoToWallet={() => openWalletSubView('overview')}
+              onGoToReferrals={() => handleTabChange('referrals')}
+              onGoToHome={() => handleTabChange('home')}
+            />
+          )}
           {activeTab === 'profile' && (
             <ProfileView
               onOpenAdmin={() => handleTabChange('admin')}
               onEnterLobby={handleEnterLobby}
-              onGoToWallet={() => handleTabChange('wallet')}
+              onGoToWallet={() => openWalletSubView('overview')}
+              onGoToTransactionHistory={() => openWalletSubView('history')}
+              onGoToReferrals={() => handleTabChange('referrals')}
+              onGoToMissions={() => handleTabChange('missions')}
               onGoToRanks={() => handleTabChange('ranks')}
               onGoToGuidelines={() => handleTabChange('guidelines')}
             />

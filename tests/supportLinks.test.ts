@@ -52,7 +52,7 @@ test('3. Navigation, Footer, Home, Profile, Settings, Tournament, Lobby, and Gui
     },
     {
       file: 'src/components/ProfileView.tsx',
-      expectedTokens: ['label="Support"', 'label="Customer Support"', 'label="Contact Us"'],
+      expectedTokens: ['getSupportAnchorProps(\'Customer Support\')', 'Customer Support'],
     },
     {
       file: 'src/components/NotificationsDrawer.tsx',

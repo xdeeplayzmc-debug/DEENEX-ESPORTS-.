@@ -650,3 +650,452 @@ export const closeCompetitiveSeason = onCall(async (request) => {
   return { ok: true, count: profilesSnap.size };
 });
 
+// ==========================================
+// REFERRAL SYSTEM CLOUD FUNCTIONS (2ND GEN)
+// ==========================================
+
+const IST_OFFSET_MS_FN = 19800 * 1000;
+const DAY_MS_FN = 86400 * 1000;
+
+function getIstDayEpochFn(nowMs = Date.now()): number {
+  return Math.floor((nowMs + IST_OFFSET_MS_FN) / DAY_MS_FN);
+}
+
+function getIstWeekEpochFn(nowMs = Date.now()): number {
+  return Math.floor((getIstDayEpochFn(nowMs) + 3) / 7);
+}
+
+function getPeriodKeyFn(freq: 'daily' | 'weekly', nowMs = Date.now()): string {
+  const shifted = new Date(nowMs + IST_OFFSET_MS_FN);
+  if (freq === 'daily') {
+    const y = shifted.getUTCFullYear();
+    const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(shifted.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const temp = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()));
+  const dayNum = temp.getUTCDay() || 7;
+  temp.setUTCDate(temp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(temp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((temp.getTime() - yearStart.getTime()) / DAY_MS_FN + 1) / 7);
+  return `${temp.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export const attributeReferralSignup = onCall(async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid || !auth.token.email_verified) {
+    throw new HttpsError('unauthenticated', 'Verified email sign-in is required.');
+  }
+  const referralCode = String(request.data?.referralCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const attributionSource = String(request.data?.attributionSource || 'web_link');
+  const deviceHash = String(request.data?.deviceFingerprintHash || 'srv_env').slice(0, 64);
+
+  if (!/^[A-Z0-9]{6,16}$/.test(referralCode)) {
+    throw new HttpsError('invalid-argument', 'Invalid referral code format.');
+  }
+
+  return db.runTransaction(async (tx) => {
+    const codeRef = db.doc(`referralCodes/${referralCode}`);
+    const refDocRef = db.doc(`referrals/${auth.uid}`);
+    const userRef = db.doc(`users/${auth.uid}`);
+    const cfgRef = db.doc('referral_config/default');
+
+    const [codeSnap, existingRefSnap, userSnap, cfgSnap] = await Promise.all([
+      tx.get(codeRef),
+      tx.get(refDocRef),
+      tx.get(userRef),
+      tx.get(cfgRef),
+    ]);
+
+    if (!codeSnap.exists || !codeSnap.data()?.active) {
+      throw new HttpsError('not-found', 'Referral code not found or inactive.');
+    }
+    const codeData = codeSnap.data()!;
+    if (codeData.ownerUid === auth.uid) {
+      throw new HttpsError('failed-precondition', 'Self-referral is prohibited.');
+    }
+    if (existingRefSnap.exists) {
+      throw new HttpsError('already-exists', 'Account already has a referral owner.');
+    }
+
+    const userData = userSnap.data();
+    if (userData && (Number(userData.totalJoined || 0) > 0)) {
+      throw new HttpsError('failed-precondition', 'Existing accounts are not eligible for referral attribution.');
+    }
+
+    const expiryDays = Number(cfgSnap.data()?.expiryWindowDays || 14);
+    const nowMs = Date.now();
+
+    const record = {
+      id: auth.uid,
+      referrerUid: codeData.ownerUid,
+      referrerName: String(codeData.ownerName || 'Player').slice(0, 80),
+      referrerCode: referralCode,
+      referredUid: auth.uid,
+      referredName: String(userData?.displayName || auth.token.name || 'New Player').slice(0, 80),
+      referredIgn: String(userData?.ign || '').slice(0, 40),
+      status: 'Pending',
+      attributionSource: ['web_link', 'pwa_link', 'play_install_referrer'].includes(attributionSource)
+        ? attributionSource
+        : 'web_link',
+      deviceFingerprintHash: deviceHash,
+      eligibilityChecks: {
+        emailVerified: Boolean(auth.token.email_verified),
+        profileCompleted: Boolean(userData?.ign && /^[0-9]{8,12}$/.test(String(userData?.ffUid || ''))),
+        tournamentJoined: false,
+      },
+      rewardCoins: 0,
+      rewardXp: 0,
+      fraudFlag: false,
+      fraudReason: '',
+      expiresAtMs: nowMs + expiryDays * DAY_MS_FN,
+      verifiedBy: '',
+      processedAtMs: 0,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    tx.set(refDocRef, record);
+    if (userSnap.exists) {
+      tx.update(userRef, {
+        referredByUid: codeData.ownerUid,
+        referredByCode: referralCode,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    return { ok: true, referralId: auth.uid, status: 'Pending' };
+  });
+});
+
+export const verifyAndProcessReferral = onCall(async (request) => {
+  await assertVerifiedAdmin(
+    request.auth?.uid,
+    request.auth?.token.email,
+    request.auth?.token.email_verified,
+  );
+  const referredUid = String(request.data?.referredUid || '').trim();
+  if (!referredUid) {
+    throw new HttpsError('invalid-argument', 'referredUid is required.');
+  }
+
+  return db.runTransaction(async (tx) => {
+    const refDocRef = db.doc(`referrals/${referredUid}`);
+    const txDocId = `ref_tx_${referredUid}`;
+    const refTxRef = db.doc(`referralTransactions/${txDocId}`);
+    const cfgRef = db.doc('referral_config/default');
+    const referredUserRef = db.doc(`users/${referredUid}`);
+
+    const [refSnap, existingTxSnap, cfgSnap, referredUserSnap] = await Promise.all([
+      tx.get(refDocRef),
+      tx.get(refTxRef),
+      tx.get(cfgRef),
+      tx.get(referredUserRef),
+    ]);
+
+    if (!refSnap.exists) throw new HttpsError('not-found', 'Referral record not found.');
+    const referral = refSnap.data()!;
+    if (referral.status === 'Successful' || existingTxSnap.exists) {
+      throw new HttpsError('already-exists', 'Duplicate referral reward blocked.');
+    }
+    if (referral.status === 'Rejected') {
+      throw new HttpsError('failed-precondition', 'Rejected referral cannot be credited.');
+    }
+
+    const nowMs = Date.now();
+    if (nowMs > Number(referral.expiresAtMs || 0) || referral.status === 'Expired') {
+      tx.update(refDocRef, { status: 'Expired', updatedAt: FieldValue.serverTimestamp() });
+      throw new HttpsError('deadline-exceeded', 'Referral window expired.');
+    }
+
+    const cfg = cfgSnap.exists ? cfgSnap.data()! : { rewardCoins: 50, rewardXp: 100, isActive: true, requireProfileComplete: true, requireTournamentJoin: false };
+    if (!cfg.isActive) {
+      throw new HttpsError('failed-precondition', 'Referral program is paused.');
+    }
+
+    const referredUser = referredUserSnap.data();
+    const profileOk = Boolean(referredUser?.ign && /^[0-9]{8,12}$/.test(String(referredUser?.ffUid || '')));
+    const joinedOk = Number(referredUser?.totalJoined || 0) > 0;
+    if (cfg.requireProfileComplete && !profileOk) {
+      throw new HttpsError('failed-precondition', 'Invited player has not completed IGN & Free Fire UID.');
+    }
+    if (cfg.requireTournamentJoin && !joinedOk) {
+      throw new HttpsError('failed-precondition', 'Invited player has not joined a tournament yet.');
+    }
+
+    const rewardCoins = Math.max(0, Math.trunc(Number(cfg.rewardCoins || 50)));
+    const rewardXp = Math.max(0, Math.trunc(Number(cfg.rewardXp || 100)));
+
+    const referrerUid = String(referral.referrerUid);
+    const referrerUserRef = db.doc(`users/${referrerUid}`);
+    const referrerWalletRef = db.doc(`wallets/${referrerUid}`);
+    const [referrerUserSnap, referrerWalletSnap] = await Promise.all([
+      tx.get(referrerUserRef),
+      tx.get(referrerWalletRef),
+    ]);
+
+    if (!referrerUserSnap.exists) {
+      throw new HttpsError('not-found', 'Referrer account missing.');
+    }
+    const rUserData = referrerUserSnap.data()!;
+    const currentBal = referrerWalletSnap.exists
+      ? Number(referrerWalletSnap.data()?.balance || 0)
+      : Number(rUserData.walletBalance || 0);
+    const nextBal = currentBal + rewardCoins;
+    const nextXp = Number(rUserData.xp || 0) + rewardXp;
+    const nextLevel = Math.floor(nextXp / 250) + 1;
+
+    tx.update(refDocRef, {
+      status: 'Successful',
+      eligibilityChecks: {
+        emailVerified: true,
+        profileCompleted: profileOk,
+        tournamentJoined: joinedOk,
+      },
+      rewardCoins,
+      rewardXp,
+      verifiedBy: request.auth!.uid,
+      processedAtMs: nowMs,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.set(refTxRef, {
+      id: txDocId,
+      idempotencyKey: txDocId,
+      referralId: referredUid,
+      referrerUid,
+      referrerName: String(referral.referrerName || 'Player').slice(0, 80),
+      referredUid,
+      referredName: String(referral.referredName || 'Invited Player').slice(0, 80),
+      coinsCredited: rewardCoins,
+      xpCredited: rewardXp,
+      status: 'Completed',
+      processedBy: request.auth!.uid,
+      note: `Verified referral bonus for inviting ${referral.referredName || referredUid}`,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.update(referrerUserRef, {
+      walletBalance: nextBal,
+      xp: nextXp,
+      level: nextLevel,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (referrerWalletSnap.exists) {
+      tx.update(referrerWalletRef, {
+        balance: nextBal,
+        totalCreditsReceived: Number(referrerWalletSnap.data()?.totalCreditsReceived || 0) + rewardCoins,
+        lastTxId: txDocId,
+        lastTxAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    if (rewardCoins > 0) {
+      tx.set(db.doc(`transactions/${txDocId}`), {
+        id: txDocId,
+        txGroupId: txDocId,
+        idempotencyKey: txDocId,
+        userId: referrerUid,
+        userName: String(referral.referrerName || 'Player').slice(0, 80),
+        counterpartyId: referredUid,
+        counterpartyName: String(referral.referredName || 'Invited Player').slice(0, 80),
+        type: 'ReferralReward',
+        direction: 'credit',
+        amount: rewardCoins,
+        balanceBefore: currentBal,
+        balanceAfter: nextBal,
+        status: 'Completed',
+        description: `Referral reward for ${referral.referredName || referredUid}`,
+        sessionId: '',
+        referenceId: txDocId,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    return { ok: true, txId: txDocId, rewardCoins, rewardXp };
+  });
+});
+
+// ==========================================
+// DAILY & WEEKLY MISSIONS CLOUD FUNCTIONS
+// ==========================================
+
+export const claimMissionRewardFn = onCall(async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid || !auth.token.email_verified) {
+    throw new HttpsError('unauthenticated', 'Verified email sign-in is required.');
+  }
+  const missionId = String(request.data?.missionId || '').trim();
+  const proofRefId = String(request.data?.proofRefId || auth.uid).trim();
+  if (!missionId || !proofRefId) {
+    throw new HttpsError('invalid-argument', 'missionId and proofRefId are required.');
+  }
+
+  const nowMs = Date.now();
+  return db.runTransaction(async (tx) => {
+    const missionSnap = await tx.get(db.doc(`missions/${missionId}`));
+    if (!missionSnap.exists) {
+      throw new HttpsError('not-found', 'Mission not found.');
+    }
+    const mission = missionSnap.data()!;
+    if (!mission.isActive) {
+      throw new HttpsError('failed-precondition', 'Mission is inactive.');
+    }
+
+    const freq = mission.frequency === 'weekly' ? 'weekly' : 'daily';
+    const periodKey = getPeriodKeyFn(freq, nowMs);
+    const periodEpoch = freq === 'daily' ? getIstDayEpochFn(nowMs) : getIstWeekEpochFn(nowMs);
+    const claimId = `mc_${auth.uid}_${missionId}_${periodKey}`;
+    const claimRef = db.doc(`missionClaims/${claimId}`);
+    const progressRef = db.doc(`missionProgress/${auth.uid}_${missionId}_${periodKey}`);
+    const userRef = db.doc(`users/${auth.uid}`);
+    const walletRef = db.doc(`wallets/${auth.uid}`);
+
+    const [claimSnap, progressSnap, userSnap, walletSnap] = await Promise.all([
+      tx.get(claimRef),
+      tx.get(progressRef),
+      tx.get(userRef),
+      tx.get(walletRef),
+    ]);
+
+    if (claimSnap.exists) {
+      throw new HttpsError('already-exists', 'Mission reward already claimed for this period.');
+    }
+    if (!userSnap.exists || userSnap.data()?.isBanned) {
+      throw new HttpsError('permission-denied', 'Account missing or suspended.');
+    }
+    if (walletSnap.exists && walletSnap.data()?.status === 'Frozen') {
+      throw new HttpsError('failed-precondition', 'Wallet is frozen.');
+    }
+
+    // Server-side condition check
+    const uData = userSnap.data()!;
+    let conditionMet = Boolean(progressSnap.exists && progressSnap.data()?.completed === true);
+    if (!conditionMet) {
+      if (mission.conditionType === 'complete_profile') {
+        conditionMet = Boolean(uData.ign && /^[0-9]{8,12}$/.test(String(uData.ffUid || '')));
+      } else if (mission.conditionType === 'join_tournament') {
+        const regSnap = await tx.get(db.doc(`registrations/${proofRefId}_${auth.uid}`));
+        conditionMet = Boolean(regSnap.exists && regSnap.data()?.status !== 'Rejected');
+      } else if (mission.conditionType === 'complete_verified_tournament') {
+        const verSnap = await tx.get(db.doc(`match_verifications/${proofRefId}`));
+        const regSnap = await tx.get(db.doc(`registrations/${proofRefId}_${auth.uid}`));
+        conditionMet = Boolean(verSnap.exists && verSnap.data()?.status === 'Verified' && regSnap.exists);
+      } else if (mission.conditionType === 'win_verified_match') {
+        const verSnap = await tx.get(db.doc(`match_verifications/${proofRefId}`));
+        const resSnap = await tx.get(db.doc(`results/${proofRefId}`));
+        conditionMet = Boolean(
+          verSnap.exists &&
+            verSnap.data()?.status === 'Verified' &&
+            resSnap.exists &&
+            resSnap.data()?.firstPlace?.userId === auth.uid,
+        );
+      } else if (mission.conditionType === 'refer_new_player') {
+        const rSnap = await tx.get(db.doc(`referrals/${proofRefId}`));
+        conditionMet = Boolean(
+          rSnap.exists &&
+            rSnap.data()?.referrerUid === auth.uid &&
+            rSnap.data()?.status === 'Successful',
+        );
+      }
+    }
+
+    if (!conditionMet) {
+      throw new HttpsError('failed-precondition', 'Mission completion requirements are not verified yet.');
+    }
+
+    const rewardCoins = Math.max(0, Math.trunc(Number(mission.rewardCoins || 0)));
+    const rewardXp = Math.max(0, Math.trunc(Number(mission.rewardXp || 0)));
+    const currentBal = walletSnap.exists
+      ? Number(walletSnap.data()?.balance || 0)
+      : Number(uData.walletBalance || 0);
+    const nextBal = currentBal + rewardCoins;
+    const nextXp = Number(uData.xp || 0) + rewardXp;
+    const nextLevel = Math.floor(nextXp / 250) + 1;
+
+    tx.set(claimRef, {
+      id: claimId,
+      idempotencyKey: claimId,
+      userId: auth.uid,
+      userName: String(uData.ign || uData.displayName || 'Player').slice(0, 80),
+      missionId,
+      missionTitle: String(mission.title || 'Mission').slice(0, 100),
+      frequency: freq,
+      conditionType: mission.conditionType,
+      periodKey,
+      periodEpoch,
+      proofRefId,
+      rewardCoins,
+      rewardXp,
+      rewardCosmeticId: String(mission.rewardCosmeticId || ''),
+      rewardCosmeticLabel: String(mission.rewardCosmeticLabel || ''),
+      claimedBy: auth.uid,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    tx.update(userRef, {
+      walletBalance: nextBal,
+      xp: nextXp,
+      level: nextLevel,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (rewardCoins > 0) {
+      if (walletSnap.exists) {
+        tx.update(walletRef, {
+          balance: nextBal,
+          totalCreditsReceived: Number(walletSnap.data()?.totalCreditsReceived || 0) + rewardCoins,
+          lastTxId: claimId,
+          lastTxAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      tx.set(db.doc(`transactions/${claimId}`), {
+        id: claimId,
+        txGroupId: claimId,
+        idempotencyKey: claimId,
+        userId: auth.uid,
+        userName: String(uData.ign || uData.displayName || 'Player').slice(0, 80),
+        counterpartyId: missionId,
+        counterpartyName: 'DeeNex Missions',
+        type: 'MissionReward',
+        direction: 'credit',
+        amount: rewardCoins,
+        balanceBefore: currentBal,
+        balanceAfter: nextBal,
+        status: 'Completed',
+        description: `Mission Reward: ${mission.title}`,
+        sessionId: '',
+        referenceId: claimId,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    return { ok: true, claimId, rewardCoins, rewardXp };
+  });
+});
+
+export const expirePendingReferralsScheduled = onSchedule('every 6 hours', async () => {
+  const nowMs = Date.now();
+  const snap = await db
+    .collection('referrals')
+    .where('status', '==', 'Pending')
+    .where('expiresAtMs', '<', nowMs)
+    .limit(200)
+    .get();
+
+  if (snap.empty) return;
+  const batch = db.batch();
+  for (const docSnap of snap.docs) {
+    batch.update(docSnap.ref, {
+      status: 'Expired',
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
+});
+
+

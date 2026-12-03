@@ -39,10 +39,16 @@ import {
   AdminWalletLog,
   Announcement,
   KillRewardEntry,
+  LeaderboardPeriod,
   LedgerTransaction,
   MatchParticipantRatingPayload,
   MatchReminder,
   MatchResultVerification,
+  MissionClaim,
+  MissionConditionType,
+  MissionDefinition,
+  MissionFrequency,
+  MissionProgress,
   NotificationPreference,
   PaymentSession,
   PayoutStatus,
@@ -54,6 +60,9 @@ import {
   RankProfile,
   RankTier,
   RatingHistoryEntry,
+  ReferralConfig,
+  ReferralRecord,
+  ReferralTransaction,
   Registration,
   RegistrationStatus,
   RoomCredential,
@@ -108,6 +117,26 @@ import {
   isEligibleForDeeNexLegend,
   resolveRankFromDr,
 } from '../utils/rankEngine';
+import {
+  DEFAULT_REFERRAL_CONFIG,
+  REFERRAL_STORAGE_KEY,
+  computeDeviceHeuristicHash,
+  detectReferralAttributionSource,
+  evaluateReferralEligibility,
+  extractReferralCodeFromSearch,
+  generateDeterministicReferralCode,
+  normalizeReferralCode,
+  validateNewReferralAttribution,
+} from '../utils/referralEngine';
+import {
+  DEFAULT_MISSIONS,
+  EvaluatedMissionStatus,
+  computePlayerLevel,
+  evaluateMissionStatus,
+  getMissionPeriodEpoch,
+  getMissionPeriodKey,
+  validateMissionClaimAttempt,
+} from '../utils/missionEngine';
 
 const REMINDER_LEAD_MS = 5 * 60 * 1000; // 5 minutes before match start
 
@@ -327,6 +356,45 @@ interface ArenaContextValue {
     nextSeasonStartDate: string;
     nextSeasonEndDate: string;
   }) => Promise<void>;
+
+  // Referral System & Daily/Weekly Missions
+  referralConfig: ReferralConfig;
+  myReferralCode: string;
+  myReferrals: ReferralRecord[];
+  myReferredBy: ReferralRecord | null;
+  referralTransactions: ReferralTransaction[];
+  allReferrals: ReferralRecord[];
+  allReferralTransactions: ReferralTransaction[];
+  missions: MissionDefinition[];
+  myMissionProgress: MissionProgress[];
+  myMissionClaims: MissionClaim[];
+  allMissionProgress: MissionProgress[];
+  allMissionClaims: MissionClaim[];
+  evaluatedMissions: EvaluatedMissionStatus[];
+  playerXp: number;
+  playerLevelInfo: ReturnType<typeof computePlayerLevel>;
+  claimMissionReward: (missionId: string) => Promise<void>;
+  saveReferralConfig: (updates: Partial<ReferralConfig>) => Promise<void>;
+  adminVerifyAndCreditReferral: (referredUid: string, note?: string) => Promise<void>;
+  adminRejectReferral: (referredUid: string, reason: string, markFraud?: boolean) => Promise<void>;
+  adminManualReferralAdjustment: (payload: {
+    targetUid: string;
+    action: AdminWalletAction;
+    amount: number;
+    note: string;
+  }) => Promise<void>;
+  adminSaveMission: (
+    payload: Omit<MissionDefinition, 'createdBy' | 'createdAt' | 'updatedAt'>,
+    isNew: boolean,
+  ) => Promise<void>;
+  adminToggleMissionActive: (missionId: string, isActive: boolean) => Promise<void>;
+  adminDeleteMission: (missionId: string) => Promise<void>;
+  adminSeedDefaultMissions: () => Promise<void>;
+  adminMarkMissionProgressComplete: (payload: {
+    targetUid: string;
+    missionId: string;
+    periodKey?: string;
+  }) => Promise<void>;
 }
 
 const ArenaContext = createContext<ArenaContextValue | null>(null);
@@ -411,6 +479,19 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [matchVerifications, setMatchVerifications] = useState<MatchResultVerification[]>([]);
   const [rankAuditLogs, setRankAuditLogs] = useState<RankAuditLog[]>([]);
   const [activeRankUpModal, setActiveRankUpModal] = useState<ArenaContextValue['activeRankUpModal']>(null);
+
+  // Referral System & Daily/Weekly Missions State
+  const [referralConfig, setReferralConfig] = useState<ReferralConfig>(DEFAULT_REFERRAL_CONFIG);
+  const [myReferrals, setMyReferrals] = useState<ReferralRecord[]>([]);
+  const [myReferredBy, setMyReferredBy] = useState<ReferralRecord | null>(null);
+  const [referralTransactions, setReferralTransactions] = useState<ReferralTransaction[]>([]);
+  const [allReferrals, setAllReferrals] = useState<ReferralRecord[]>([]);
+  const [allReferralTransactions, setAllReferralTransactions] = useState<ReferralTransaction[]>([]);
+  const [missions, setMissions] = useState<MissionDefinition[]>([]);
+  const [myMissionProgress, setMyMissionProgress] = useState<MissionProgress[]>([]);
+  const [myMissionClaims, setMyMissionClaims] = useState<MissionClaim[]>([]);
+  const [allMissionProgress, setAllMissionProgress] = useState<MissionProgress[]>([]);
+  const [allMissionClaims, setAllMissionClaims] = useState<MissionClaim[]>([]);
 
   const [toast, setToast] = useState<{ id: number; type: 'success' | 'error' | 'info'; message: string } | null>(
     null,
@@ -578,6 +659,38 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         firebaseUser.photoURL && firebaseUser.photoURL.length <= 500
           ? firebaseUser.photoURL
           : ASSETS.defaultAvatar;
+      const myReferralCode = generateDeterministicReferralCode(firebaseUser.uid);
+
+      // Capture pending referral code if present in URL or localStorage (honest Web/PWA + optional Play Install Referrer bridge)
+      let pendingRefCode = '';
+      try {
+        if (typeof window !== 'undefined') {
+          const fromUrl = extractReferralCodeFromSearch(window.location.search);
+          if (fromUrl) {
+            pendingRefCode = fromUrl;
+            localStorage.setItem(
+              REFERRAL_STORAGE_KEY,
+              JSON.stringify({ code: fromUrl, capturedAtMs: Date.now() }),
+            );
+          } else {
+            const rawStored = localStorage.getItem(REFERRAL_STORAGE_KEY);
+            if (rawStored) {
+              const parsed = JSON.parse(rawStored) as { code?: string };
+              if (parsed?.code) pendingRefCode = normalizeReferralCode(parsed.code);
+            }
+          }
+          const winBridge = window as unknown as {
+            AndroidInstallReferrer?: { getReferrer?: () => string };
+          };
+          if (!pendingRefCode && winBridge.AndroidInstallReferrer?.getReferrer) {
+            const bridgeStr = winBridge.AndroidInstallReferrer.getReferrer() || '';
+            const fromBridge = extractReferralCodeFromSearch(bridgeStr);
+            if (fromBridge) pendingRefCode = fromBridge;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
 
       const batch = writeBatch(db);
       let hasWrites = false;
@@ -585,6 +698,71 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       let initialBalance = 0;
 
       if (!resolvedProfile) {
+        let attributedReferrerUid = '';
+        let attributedReferrerCode = '';
+        let attributedReferrerName = 'Arena Player';
+        if (pendingRefCode && firebaseUser.emailVerified) {
+          try {
+            const codeSnap = await getDoc(doc(db, 'referralCodes', pendingRefCode));
+            const cfgSnap = await getDoc(doc(db, 'referral_config', 'default'));
+            const activeCfg = cfgSnap.exists()
+              ? (cfgSnap.data() as ReferralConfig)
+              : DEFAULT_REFERRAL_CONFIG;
+            if (codeSnap.exists() && codeSnap.data()?.active) {
+              const ownerUid = String(codeSnap.data()?.ownerUid || '');
+              const ownerName = clampStr(String(codeSnap.data()?.ownerName || 'Arena Player'), 80) || 'Arena Player';
+              const attrCheck = validateNewReferralAttribution({
+                referrerUid: ownerUid,
+                referredUid: firebaseUser.uid,
+                referredUserAlreadyExisted: false,
+                existingReferralForReferredUser: false,
+                referredUserTotalJoined: 0,
+                config: activeCfg,
+              });
+              if (attrCheck.ok) {
+                attributedReferrerUid = ownerUid;
+                attributedReferrerCode = pendingRefCode;
+                attributedReferrerName = ownerName;
+                const { source } = detectReferralAttributionSource();
+                const expiryDays = Math.max(1, Number(activeCfg.expiryWindowDays || 14));
+                batch.set(doc(db, 'referrals', firebaseUser.uid), {
+                  id: firebaseUser.uid,
+                  referrerUid: ownerUid,
+                  referrerName: ownerName,
+                  referrerCode: pendingRefCode,
+                  referredUid: firebaseUser.uid,
+                  referredName: fallbackName,
+                  referredIgn: '',
+                  status: 'Pending',
+                  attributionSource: source,
+                  deviceFingerprintHash: computeDeviceHeuristicHash(),
+                  eligibilityChecks: {
+                    emailVerified: Boolean(firebaseUser.emailVerified),
+                    profileCompleted: false,
+                    tournamentJoined: false,
+                  },
+                  rewardCoins: 0,
+                  rewardXp: 0,
+                  fraudFlag: false,
+                  fraudReason: '',
+                  expiresAtMs: Date.now() + expiryDays * 86400 * 1000,
+                  verifiedBy: '',
+                  processedAtMs: 0,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
+            }
+          } catch {
+            // Non-fatal attribution lookup failure
+          }
+        }
+        try {
+          if (pendingRefCode) localStorage.removeItem(REFERRAL_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+
         resolvedProfile = {
           uid: firebaseUser.uid,
           displayName: fallbackName,
@@ -597,6 +775,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalWins: 0,
           totalEarnings: 0,
           isBanned: false,
+          referralCode: myReferralCode,
+          ...(attributedReferrerUid
+            ? { referredByUid: attributedReferrerUid, referredByCode: attributedReferrerCode }
+            : {}),
+          xp: 0,
+          level: 1,
         };
         batch.set(userRef, {
           ...resolvedProfile,
@@ -609,8 +793,16 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           phone: '',
           updatedAt: serverTimestamp(),
         });
+        if (attributedReferrerUid) {
+          void attributedReferrerName;
+        }
         hasWrites = true;
       } else {
+        try {
+          if (pendingRefCode) localStorage.removeItem(REFERRAL_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
         initialBalance =
           typeof resolvedProfile.walletBalance === 'number' ? resolvedProfile.walletBalance : 0;
         if (typeof resolvedProfile.walletBalance !== 'number') {
@@ -618,6 +810,16 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             walletBalance: 0,
             updatedAt: serverTimestamp(),
           });
+          hasWrites = true;
+        }
+        if (!resolvedProfile.referralCode) {
+          batch.update(userRef, {
+            referralCode: myReferralCode,
+            xp: typeof resolvedProfile.xp === 'number' ? resolvedProfile.xp : 0,
+            level: typeof resolvedProfile.level === 'number' ? resolvedProfile.level : 1,
+            updatedAt: serverTimestamp(),
+          });
+          resolvedProfile = { ...resolvedProfile, referralCode: myReferralCode };
           hasWrites = true;
         }
       }
@@ -712,6 +914,23 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // Ignore handle collision cleanly
         }
       }
+      // Register player's unique referral code lookup if unclaimed
+      const activeRefCode = resolvedProfile.referralCode || myReferralCode;
+      try {
+        const refCodeRef = doc(db, 'referralCodes', activeRefCode);
+        const refCodeSnap = await getDoc(refCodeRef);
+        if (!refCodeSnap.exists()) {
+          await setDoc(refCodeRef, {
+            code: activeRefCode,
+            ownerUid: firebaseUser.uid,
+            ownerName: clampStr(resolvedProfile.displayName || fallbackName, 80),
+            active: true,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
     }
@@ -762,6 +981,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMatchVerifications([]);
         setRankAuditLogs([]);
         setActiveRankUpModal(null);
+        setMyReferrals([]);
+        setMyReferredBy(null);
+        setReferralTransactions([]);
+        setAllReferrals([]);
+        setAllReferralTransactions([]);
+        setMyMissionProgress([]);
+        setMyMissionClaims([]);
+        setAllMissionProgress([]);
+        setAllMissionClaims([]);
         triggeredRemindersRef.current.clear();
         knownIdempotencyKeysRef.current.clear();
       }
@@ -904,6 +1132,24 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubReferralCfg = onSnapshot(
+      doc(db, 'referral_config', 'default'),
+      (snap) => {
+        if (snap.exists()) {
+          setReferralConfig({ ...DEFAULT_REFERRAL_CONFIG, ...(snap.data() as ReferralConfig), id: snap.id });
+        }
+      },
+      () => {},
+    );
+
+    const unsubMissions = onSnapshot(
+      query(collection(db, 'missions'), orderBy('sortOrder', 'asc')),
+      (snap) => {
+        setMissions(snap.docs.map((d) => ({ ...(d.data() as MissionDefinition), id: d.id })));
+      },
+      () => {},
+    );
+
     return () => {
       window.clearTimeout(loadingSafetyTimer);
       unsubT();
@@ -913,6 +1159,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubRankConfig();
       unsubSeasons();
       unsubSnapshots();
+      unsubReferralCfg();
+      unsubMissions();
     };
   }, [dispatchBrowserNotification, showToast]);
 
@@ -1055,6 +1303,52 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubMyReferrals = onSnapshot(
+      query(collection(db, 'referrals'), where('referrerUid', '==', user.uid), limit(150)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as ReferralRecord), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setMyReferrals(rows);
+      },
+      () => {},
+    );
+
+    const unsubMyReferredBy = onSnapshot(
+      doc(db, 'referrals', user.uid),
+      (snap) => {
+        setMyReferredBy(snap.exists() ? ({ ...(snap.data() as ReferralRecord), id: snap.id }) : null);
+      },
+      () => {},
+    );
+
+    const unsubMyRefTx = onSnapshot(
+      query(collection(db, 'referralTransactions'), where('referrerUid', '==', user.uid), limit(150)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as ReferralTransaction), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setReferralTransactions(rows);
+      },
+      () => {},
+    );
+
+    const unsubMyMissionProgress = onSnapshot(
+      query(collection(db, 'missionProgress'), where('userId', '==', user.uid), limit(100)),
+      (snap) => {
+        setMyMissionProgress(snap.docs.map((d) => ({ ...(d.data() as MissionProgress), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubMyMissionClaims = onSnapshot(
+      query(collection(db, 'missionClaims'), where('userId', '==', user.uid), limit(150)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as MissionClaim), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setMyMissionClaims(rows);
+      },
+      () => {},
+    );
+
     return () => {
       unsubProf();
       unsubWallet();
@@ -1069,6 +1363,11 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubWithdrawals();
       unsubMyRating();
       unsubMyRankHist();
+      unsubMyReferrals();
+      unsubMyReferredBy();
+      unsubMyRefTx();
+      unsubMyMissionProgress();
+      unsubMyMissionClaims();
     };
   }, [authReady, user]);
 
@@ -1279,6 +1578,42 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubAllReferrals = onSnapshot(
+      query(collection(db, 'referrals'), orderBy('createdAt', 'desc'), limit(250)),
+      (snap) => {
+        setAllReferrals(snap.docs.map((d) => ({ ...(d.data() as ReferralRecord), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubAllRefTx = onSnapshot(
+      query(collection(db, 'referralTransactions'), orderBy('createdAt', 'desc'), limit(250)),
+      (snap) => {
+        setAllReferralTransactions(
+          snap.docs.map((d) => ({ ...(d.data() as ReferralTransaction), id: d.id })),
+        );
+      },
+      () => {},
+    );
+
+    const unsubAllMissionProgress = onSnapshot(
+      query(collection(db, 'missionProgress'), orderBy('updatedAt', 'desc'), limit(250)),
+      (snap) => {
+        setAllMissionProgress(
+          snap.docs.map((d) => ({ ...(d.data() as MissionProgress), id: d.id })),
+        );
+      },
+      () => {},
+    );
+
+    const unsubAllMissionClaims = onSnapshot(
+      query(collection(db, 'missionClaims'), orderBy('createdAt', 'desc'), limit(250)),
+      (snap) => {
+        setAllMissionClaims(snap.docs.map((d) => ({ ...(d.data() as MissionClaim), id: d.id })));
+      },
+      () => {},
+    );
+
     return () => {
       unsubAllReg();
       unsubAllUsers();
@@ -1293,6 +1628,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubAllRatingHistory();
       unsubMatchVerifications();
       unsubRankAudit();
+      unsubAllReferrals();
+      unsubAllRefTx();
+      unsubAllMissionProgress();
+      unsubAllMissionClaims();
     };
   }, [authReady, user, isAdmin]);
 
@@ -4849,6 +5188,657 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [user, isAdmin, seasons, activeSeason, rankProfiles, rankConfig, userProfile, showToast],
   );
 
+  // ==========================================
+  // REFERRAL SYSTEM & DAILY/WEEKLY MISSIONS
+  // ==========================================
+
+  // Capture ?ref= even while already browsing before signing in
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const code = extractReferralCodeFromSearch(window.location.search);
+    if (code) {
+      try {
+        localStorage.setItem(
+          REFERRAL_STORAGE_KEY,
+          JSON.stringify({ code, capturedAtMs: Date.now() }),
+        );
+      } catch {
+        // Ignore storage failure
+      }
+    }
+  }, []);
+
+  const myReferralCode = useMemo(() => {
+    if (userProfile?.referralCode) return userProfile.referralCode;
+    if (user?.uid) return generateDeterministicReferralCode(user.uid);
+    return '';
+  }, [userProfile, user]);
+
+  const playerXp = useMemo(() => Number(userProfile?.xp || 0), [userProfile]);
+  const playerLevelInfo = useMemo(() => computePlayerLevel(playerXp), [playerXp]);
+
+  const evaluatedMissions = useMemo<EvaluatedMissionStatus[]>(() => {
+    if (!user) return [];
+    const activeCatalog = missions.filter((m) => m.isActive);
+    return activeCatalog.map((mission) =>
+      evaluateMissionStatus({
+        mission,
+        userId: user.uid,
+        userProfile,
+        registrations: myRegistrations,
+        verifications: matchVerifications,
+        results,
+        referrals: myReferrals,
+        serverProgress: myMissionProgress,
+        claims: myMissionClaims,
+      }),
+    );
+  }, [
+    user,
+    missions,
+    userProfile,
+    myRegistrations,
+    matchVerifications,
+    results,
+    myReferrals,
+    myMissionProgress,
+    myMissionClaims,
+  ]);
+
+  // Seed default missions & referral config automatically if admin initializes an empty project
+  const autoSeededRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin || autoSeededRef.current) return;
+    if (missions.length > 0) return;
+    autoSeededRef.current = true;
+    const initDefaults = async () => {
+      try {
+        const cfgRef = doc(db, 'referral_config', 'default');
+        const cfgSnap = await getDoc(cfgRef);
+        const batch = writeBatch(db);
+        if (!cfgSnap.exists()) {
+          batch.set(cfgRef, {
+            ...DEFAULT_REFERRAL_CONFIG,
+            updatedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        for (const m of DEFAULT_MISSIONS) {
+          const mRef = doc(db, 'missions', m.id);
+          const mSnap = await getDoc(mRef);
+          if (!mSnap.exists()) {
+            batch.set(mRef, {
+              ...m,
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+      } catch {
+        // Non-fatal auto seed check
+      }
+    };
+    void initDefaults();
+  }, [authReady, user, isAdmin, missions.length]);
+
+  const claimMissionReward = useCallback(
+    async (missionId: string) => {
+      if (!user) throw new Error('Please sign in first.');
+      const evaluation = evaluatedMissions.find((e) => e.mission.id === missionId) || null;
+      const mission = evaluation?.mission || missions.find((m) => m.id === missionId) || null;
+      const existingClaim =
+        myMissionClaims.find(
+          (c) =>
+            c.missionId === missionId &&
+            c.periodKey === (evaluation?.periodKey || getMissionPeriodKey(mission?.frequency || 'daily')),
+        ) || null;
+
+      const decision = validateMissionClaimAttempt({
+        mission,
+        evaluation,
+        existingClaim,
+        userBanned: Boolean(userProfile?.isBanned),
+        walletFrozen: walletAccount?.status === 'Frozen',
+      });
+      if (!decision.ok || !mission || !evaluation) {
+        throw new Error(decision.reason);
+      }
+
+      const periodKey = getMissionPeriodKey(mission.frequency);
+      const periodEpoch = getMissionPeriodEpoch(mission.frequency);
+      const claimId = `mc_${user.uid}_${mission.id}_${periodKey}`;
+      const proofRefId = evaluation.proofRefId || user.uid;
+
+      const claimRef = doc(db, 'missionClaims', claimId);
+      const userRef = doc(db, 'users', user.uid);
+      const walletRef = doc(db, 'wallets', user.uid);
+      const rankRef = doc(db, 'rank_profiles', user.uid);
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const [cSnap, uSnap, wSnap, rSnap] = await Promise.all([
+            tx.get(claimRef),
+            tx.get(userRef),
+            tx.get(walletRef),
+            tx.get(rankRef),
+          ]);
+          if (cSnap.exists()) {
+            throw new Error('Reward already claimed for this mission period.');
+          }
+          if (!uSnap.exists()) throw new Error('Player account not initialized.');
+          const uData = uSnap.data() as UserProfile;
+          const wData = wSnap.exists() ? (wSnap.data() as WalletAccount) : null;
+          if (uData.isBanned || wData?.status === 'Frozen') {
+            throw new Error('Account or wallet is currently restricted.');
+          }
+
+          const currentBal = wData ? wData.balance : Number(uData.walletBalance || 0);
+          const rewardCoins = Math.max(0, Math.trunc(mission.rewardCoins || 0));
+          const rewardXp = Math.max(0, Math.trunc(mission.rewardXp || 0));
+          const nextBal = currentBal + rewardCoins;
+          const nextXp = Number(uData.xp || 0) + rewardXp;
+          const nextLevel = Math.floor(nextXp / 250) + 1;
+          const userName = clampStr(uData.ign || uData.displayName || 'Player', 80) || 'Player';
+
+          tx.set(claimRef, {
+            id: claimId,
+            idempotencyKey: claimId,
+            userId: user.uid,
+            userName,
+            missionId: mission.id,
+            missionTitle: clampStr(mission.title, 100),
+            frequency: mission.frequency,
+            conditionType: mission.conditionType,
+            periodKey,
+            periodEpoch,
+            proofRefId: clampStr(proofRefId, 128),
+            rewardCoins,
+            rewardXp,
+            rewardCosmeticId: clampStr(mission.rewardCosmeticId || '', 64),
+            rewardCosmeticLabel: clampStr(mission.rewardCosmeticLabel || '', 80),
+            claimedBy: user.uid,
+            createdAt: serverTimestamp(),
+          });
+
+          tx.update(userRef, {
+            walletBalance: nextBal,
+            xp: nextXp,
+            level: nextLevel,
+            lastMissionClaimId: claimId,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (rewardCoins > 0) {
+            if (wSnap.exists() && wData) {
+              tx.update(walletRef, {
+                balance: nextBal,
+                totalCreditsReceived: wData.totalCreditsReceived + rewardCoins,
+                lastTxId: claimId,
+                lastTxAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            tx.set(doc(db, 'transactions', claimId), {
+              id: claimId,
+              txGroupId: claimId,
+              idempotencyKey: claimId,
+              userId: user.uid,
+              userName,
+              counterpartyId: mission.id,
+              counterpartyName: 'DeeNex Missions',
+              type: 'MissionReward',
+              direction: 'credit',
+              amount: rewardCoins,
+              balanceBefore: currentBal,
+              balanceAfter: nextBal,
+              status: 'Completed',
+              description: clampStr(`Mission Reward: ${mission.title}`, 200),
+              sessionId: '',
+              referenceId: claimId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(doc(db, 'users', user.uid, 'walletTransactions', claimId), {
+              id: claimId,
+              userId: user.uid,
+              type: 'MissionReward',
+              amount: rewardCoins,
+              balanceAfter: nextBal,
+              title: clampStr(`Mission Reward: ${mission.title}`, 120),
+              referenceId: claimId,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          if (mission.rewardCosmeticId && rSnap.exists()) {
+            const rp = rSnap.data() as RankProfile;
+            const currentBadges = Array.isArray(rp.unlockedBadges) ? rp.unlockedBadges : ['badge_iron_recruit'];
+            if (!currentBadges.includes(mission.rewardCosmeticId)) {
+              tx.update(rankRef, {
+                unlockedBadges: [...currentBadges, mission.rewardCosmeticId],
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        });
+
+        await pushUserNotification({
+          targetUserId: user.uid,
+          category: 'mission_reward',
+          title: 'Mission Reward Claimed',
+          message: `Earned +${mission.rewardCoins.toLocaleString()} DNex Coins and +${mission.rewardXp} XP from "${mission.title}".`,
+          referenceId: claimId,
+        });
+        showToast(
+          `Claimed +${mission.rewardCoins} DNex Coins & +${mission.rewardXp} XP!`,
+          'success',
+        );
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `missionClaims/${claimId}`);
+      }
+    },
+    [
+      user,
+      evaluatedMissions,
+      missions,
+      myMissionClaims,
+      userProfile,
+      walletAccount,
+      pushUserNotification,
+      showToast,
+    ],
+  );
+
+  const saveReferralConfig = useCallback(
+    async (updates: Partial<ReferralConfig>) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const merged: ReferralConfig = {
+        ...DEFAULT_REFERRAL_CONFIG,
+        ...referralConfig,
+        ...updates,
+        id: 'default',
+        rewardCoins: Math.max(0, Math.min(100000, Math.trunc(Number(updates.rewardCoins ?? referralConfig.rewardCoins)))),
+        rewardXp: Math.max(0, Math.min(100000, Math.trunc(Number(updates.rewardXp ?? referralConfig.rewardXp)))),
+        expiryWindowDays: Math.max(1, Math.min(365, Math.trunc(Number(updates.expiryWindowDays ?? referralConfig.expiryWindowDays)))),
+        maxDailyReferralsPerUser: Math.max(1, Math.min(1000, Math.trunc(Number(updates.maxDailyReferralsPerUser ?? referralConfig.maxDailyReferralsPerUser)))),
+        updatedBy: user.uid,
+      };
+      try {
+        await setDoc(doc(db, 'referral_config', 'default'), {
+          ...merged,
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Referral program configuration saved.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'referral_config/default');
+      }
+    },
+    [user, isAdmin, referralConfig, showToast],
+  );
+
+  const adminVerifyAndCreditReferral = useCallback(
+    async (referredUid: string, note?: string) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const refRef = doc(db, 'referrals', referredUid);
+      const txDocId = `ref_tx_${referredUid}`;
+      const refTxRef = doc(db, 'referralTransactions', txDocId);
+      const referredUserRef = doc(db, 'users', referredUid);
+      const adminName = currentUserDisplayName;
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const [refSnap, existingTxSnap, referredUserSnap] = await Promise.all([
+            tx.get(refRef),
+            tx.get(refTxRef),
+            tx.get(referredUserRef),
+          ]);
+          if (!refSnap.exists()) throw new Error('Referral record not found.');
+          if (existingTxSnap.exists()) {
+            throw new Error('Duplicate referral credit blocked.');
+          }
+
+          const referral = { ...(refSnap.data() as ReferralRecord), id: refSnap.id };
+          const referredUser = referredUserSnap.exists() ? (referredUserSnap.data() as UserProfile) : null;
+          const referrerUserRef = doc(db, 'users', referral.referrerUid);
+          const referrerWalletRef = doc(db, 'wallets', referral.referrerUid);
+          const [referrerUserSnap, referrerWalletSnap] = await Promise.all([
+            tx.get(referrerUserRef),
+            tx.get(referrerWalletRef),
+          ]);
+          const referrerUser = referrerUserSnap.exists() ? (referrerUserSnap.data() as UserProfile) : null;
+
+          const todayEpoch = getMissionPeriodEpoch('daily');
+          const referrerDailySuccessCount = allReferrals.filter(
+            (r) =>
+              r.referrerUid === referral.referrerUid &&
+              r.status === 'Successful' &&
+              getMissionPeriodEpoch('daily', r.processedAtMs || 0) === todayEpoch,
+          ).length;
+
+          const evalResult = evaluateReferralEligibility({
+            referral,
+            referredUser,
+            referrerUser,
+            referredEmailVerified: true,
+            referredJoinCount: referredUser?.totalJoined || 0,
+            config: referralConfig,
+            referrerDailySuccessCount,
+          });
+          if (!evalResult.eligible) {
+            if (evalResult.expired) {
+              tx.update(refRef, {
+                status: 'Expired',
+                updatedAt: serverTimestamp(),
+              });
+            }
+            throw new Error(evalResult.reason);
+          }
+
+          if (!referrerUser) throw new Error('Referrer profile not found.');
+          const rewardCoins = Math.max(0, Math.trunc(referralConfig.rewardCoins || 0));
+          const rewardXp = Math.max(0, Math.trunc(referralConfig.rewardXp || 0));
+          const wData = referrerWalletSnap.exists() ? (referrerWalletSnap.data() as WalletAccount) : null;
+          const currentBal = wData ? wData.balance : Number(referrerUser.walletBalance || 0);
+          const nextBal = currentBal + rewardCoins;
+          const nextXp = Number(referrerUser.xp || 0) + rewardXp;
+          const nextLevel = Math.floor(nextXp / 250) + 1;
+          const referrerDisplay = clampStr(referrerUser.ign || referrerUser.displayName || 'Player', 80) || 'Player';
+          const referredDisplay = clampStr(referredUser?.ign || referral.referredName || 'Invited Player', 80) || 'Invited Player';
+          const cleanNote = clampStr(note || `Verified referral bonus for inviting ${referredDisplay}`, 200);
+          const nowMs = Date.now();
+
+          tx.update(refRef, {
+            status: 'Successful',
+            eligibilityChecks: {
+              emailVerified: evalResult.emailVerified,
+              profileCompleted: evalResult.profileCompleted,
+              tournamentJoined: evalResult.tournamentJoined,
+            },
+            rewardCoins,
+            rewardXp,
+            verifiedBy: user.uid,
+            processedAtMs: nowMs,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(refTxRef, {
+            id: txDocId,
+            idempotencyKey: txDocId,
+            referralId: referredUid,
+            referrerUid: referral.referrerUid,
+            referrerName: referrerDisplay,
+            referredUid,
+            referredName: referredDisplay,
+            coinsCredited: rewardCoins,
+            xpCredited: rewardXp,
+            status: 'Completed',
+            processedBy: user.uid,
+            note: cleanNote,
+            createdAt: serverTimestamp(),
+          });
+
+          tx.update(referrerUserRef, {
+            walletBalance: nextBal,
+            xp: nextXp,
+            level: nextLevel,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (rewardCoins > 0) {
+            if (wData) {
+              tx.update(referrerWalletRef, {
+                balance: nextBal,
+                totalCreditsReceived: wData.totalCreditsReceived + rewardCoins,
+                lastTxId: txDocId,
+                lastTxAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            tx.set(doc(db, 'transactions', txDocId), {
+              id: txDocId,
+              txGroupId: txDocId,
+              idempotencyKey: txDocId,
+              userId: referral.referrerUid,
+              userName: referrerDisplay,
+              counterpartyId: referredUid,
+              counterpartyName: referredDisplay,
+              type: 'ReferralReward',
+              direction: 'credit',
+              amount: rewardCoins,
+              balanceBefore: currentBal,
+              balanceAfter: nextBal,
+              status: 'Completed',
+              description: cleanNote,
+              sessionId: '',
+              referenceId: txDocId,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            tx.set(doc(db, 'users', referral.referrerUid, 'walletTransactions', txDocId), {
+              id: txDocId,
+              userId: referral.referrerUid,
+              type: 'ReferralReward',
+              amount: rewardCoins,
+              balanceAfter: nextBal,
+              title: cleanNote.slice(0, 120),
+              referenceId: txDocId,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          const auditId = generateTxGroupId('RAUD');
+          tx.set(doc(db, 'admin_logs', auditId), {
+            id: auditId,
+            adminUid: user.uid,
+            adminName,
+            targetUserId: referral.referrerUid,
+            targetUserName: referrerDisplay,
+            action: 'VerifyReferralCredit',
+            category: 'ReferralAdjustment',
+            amount: rewardCoins,
+            balanceBefore: currentBal,
+            balanceAfter: nextBal,
+            referenceId: txDocId,
+            note: cleanNote,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        const refItem = allReferrals.find((r) => r.referredUid === referredUid);
+        if (refItem) {
+          await pushUserNotification({
+            targetUserId: refItem.referrerUid,
+            category: 'referral_reward',
+            title: 'Referral Verified & Credited',
+            message: `+${referralConfig.rewardCoins.toLocaleString()} DNex Coins and +${referralConfig.rewardXp} XP credited for referring ${refItem.referredName}.`,
+            referenceId: txDocId,
+          });
+        }
+        showToast('Referral verified and reward credited.', 'success');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `referrals/${referredUid}`);
+      }
+    },
+    [user, isAdmin, currentUserDisplayName, allReferrals, referralConfig, pushUserNotification, showToast],
+  );
+
+  const adminRejectReferral = useCallback(
+    async (referredUid: string, reason: string, markFraud = false) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const cleanReason = clampStr(reason, 220) || 'Referral rejected by admin review.';
+      const refRef = doc(db, 'referrals', referredUid);
+      try {
+        await updateDoc(refRef, {
+          status: 'Rejected',
+          fraudFlag: Boolean(markFraud),
+          fraudReason: cleanReason,
+          verifiedBy: user.uid,
+          processedAtMs: Date.now(),
+          updatedAt: serverTimestamp(),
+        });
+        const auditId = generateTxGroupId('RREJ');
+        await setDoc(doc(db, 'admin_logs', auditId), {
+          id: auditId,
+          adminUid: user.uid,
+          adminName: currentUserDisplayName,
+          targetUserId: referredUid,
+          targetUserName: referredUid,
+          action: markFraud ? 'FlagReferralFraud' : 'RejectReferral',
+          category: 'ReferralAdjustment',
+          amount: 0,
+          balanceBefore: 0,
+          balanceAfter: 0,
+          referenceId: referredUid,
+          note: cleanReason.slice(0, 200),
+          createdAt: serverTimestamp(),
+        });
+        showToast('Referral marked rejected.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `referrals/${referredUid}`);
+      }
+    },
+    [user, isAdmin, currentUserDisplayName, showToast],
+  );
+
+  const adminManualReferralAdjustment = useCallback(
+    async (payload: {
+      targetUid: string;
+      action: AdminWalletAction;
+      amount: number;
+      note: string;
+    }) => {
+      await adminUpdatePlayerCoins(
+        payload.targetUid,
+        payload.action,
+        payload.amount,
+        `[Referral Audit] ${payload.note || 'Manual referral correction'}`,
+      );
+    },
+    [adminUpdatePlayerCoins],
+  );
+
+  const adminSaveMission = useCallback(
+    async (
+      payload: Omit<MissionDefinition, 'createdBy' | 'createdAt' | 'updatedAt'>,
+      isNew: boolean,
+    ) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const cleanId = payload.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+      const ref = doc(db, 'missions', cleanId);
+      const existing = missions.find((m) => m.id === cleanId);
+      try {
+        await setDoc(ref, {
+          id: cleanId,
+          title: clampStr(payload.title, 100),
+          description: clampStr(payload.description, 240),
+          frequency: payload.frequency,
+          conditionType: payload.conditionType,
+          targetCount: Math.max(1, Math.min(100, Math.trunc(payload.targetCount || 1))),
+          rewardCoins: Math.max(0, Math.min(100000, Math.trunc(payload.rewardCoins || 0))),
+          rewardXp: Math.max(0, Math.min(100000, Math.trunc(payload.rewardXp || 0))),
+          rewardCosmeticId: clampStr(payload.rewardCosmeticId || '', 64),
+          rewardCosmeticLabel: clampStr(payload.rewardCosmeticLabel || '', 80),
+          iconKey: clampStr(payload.iconKey || 'trophy', 32) || 'trophy',
+          isActive: Boolean(payload.isActive),
+          sortOrder: Math.max(0, Math.min(1000, Math.trunc(payload.sortOrder || 10))),
+          createdBy: existing?.createdBy || user.uid,
+          createdAt: isNew || !existing?.createdAt ? serverTimestamp() : existing.createdAt,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(isNew ? 'Mission created.' : 'Mission updated.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `missions/${cleanId}`);
+      }
+    },
+    [user, isAdmin, missions, showToast],
+  );
+
+  const adminToggleMissionActive = useCallback(
+    async (missionId: string, isActive: boolean) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      try {
+        await updateDoc(doc(db, 'missions', missionId), {
+          isActive,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(isActive ? 'Mission activated.' : 'Mission paused.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `missions/${missionId}`);
+      }
+    },
+    [user, isAdmin, showToast],
+  );
+
+  const adminDeleteMission = useCallback(
+    async (missionId: string) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      try {
+        await deleteDoc(doc(db, 'missions', missionId));
+        showToast('Mission deleted.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `missions/${missionId}`);
+      }
+    },
+    [user, isAdmin, showToast],
+  );
+
+  const adminSeedDefaultMissions = useCallback(async () => {
+    if (!user || !isAdmin) throw new Error('Admin authorization required.');
+    try {
+      const batch = writeBatch(db);
+      for (const m of DEFAULT_MISSIONS) {
+        batch.set(doc(db, 'missions', m.id), {
+          ...m,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      showToast('Default daily & weekly missions restored.', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'missions');
+    }
+  }, [user, isAdmin, showToast]);
+
+  const adminMarkMissionProgressComplete = useCallback(
+    async (payload: { targetUid: string; missionId: string; periodKey?: string }) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const mission = missions.find((m) => m.id === payload.missionId);
+      if (!mission) throw new Error('Mission not found.');
+      const periodKey = payload.periodKey || getMissionPeriodKey(mission.frequency);
+      const periodEpoch = getMissionPeriodEpoch(mission.frequency);
+      const progId = `${payload.targetUid}_${mission.id}_${periodKey}`;
+      try {
+        await setDoc(doc(db, 'missionProgress', progId), {
+          id: progId,
+          userId: payload.targetUid,
+          missionId: mission.id,
+          frequency: mission.frequency,
+          periodKey,
+          periodEpoch,
+          progressCount: mission.targetCount,
+          targetCount: mission.targetCount,
+          completed: true,
+          proofRefId: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Player mission progress marked verified.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `missionProgress/${progId}`);
+      }
+    },
+    [user, isAdmin, missions, showToast],
+  );
+
   const seedStarterData = useCallback(async () => {
     if (!user || !isAdmin) return;
     const now = Date.now();
@@ -4999,6 +5989,31 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         adminGrantLegendException,
         createOrUpdateSeason,
         closeSeasonAndSoftReset,
+        referralConfig,
+        myReferralCode,
+        myReferrals,
+        myReferredBy,
+        referralTransactions,
+        allReferrals,
+        allReferralTransactions,
+        missions,
+        myMissionProgress,
+        myMissionClaims,
+        allMissionProgress,
+        allMissionClaims,
+        evaluatedMissions,
+        playerXp,
+        playerLevelInfo,
+        claimMissionReward,
+        saveReferralConfig,
+        adminVerifyAndCreditReferral,
+        adminRejectReferral,
+        adminManualReferralAdjustment,
+        adminSaveMission,
+        adminToggleMissionActive,
+        adminDeleteMission,
+        adminSeedDefaultMissions,
+        adminMarkMissionProgressComplete,
       }}
     >
       {children}

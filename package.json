@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/walletSecurity.test.ts tests/rankSystem.test.ts tests/supportLinks.test.ts"
+    "test": "tsx --test tests/walletSecurity.test.ts tests/rankSystem.test.ts tests/supportLinks.test.ts tests/referralMissions.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
