@@ -26,9 +26,11 @@ import { RanksView } from './components/RanksView';
 import { RegisterView } from './components/RegisterView';
 import { RewardsView } from './components/RewardsView';
 import { SplashScreen } from './components/SplashScreen';
+import { SupportButton } from './components/SupportButton';
 import { WalletView } from './components/WalletView';
 import { useArena } from './context/ArenaContext';
 import { AppTab, Tournament } from './types';
+import { getSupportAnchorProps } from './utils/supportLink';
 
 const NAV_TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Home', icon: Home },
@@ -219,9 +221,16 @@ export default function App() {
             >
               Guidelines
             </button>
+            <a
+              {...getSupportAnchorProps('Support')}
+              className="py-1.5 border-b-2 border-transparent hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Support
+            </a>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <SupportButton label="Support" variant="compact" className="md:hidden px-2.5" />
             <button
               type="button"
               onClick={() => setNotificationsOpen(true)}
@@ -424,11 +433,11 @@ export default function App() {
         </motion.div>
       </main>
 
-      {/* Desktop Footer */}
-      <footer className="hidden md:block border-t border-slate-800/80 py-6 px-6 text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
+      {/* Responsive Footer (Mobile & Desktop) */}
+      <footer className="border-t border-slate-800/80 py-6 px-4 sm:px-6 pb-24 md:pb-6 text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <span>DEENEX ESPORTS — Free Fire Tournament Management Platform</span>
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
             <button
               type="button"
               onClick={() => handleTabChange('home')}
@@ -464,6 +473,8 @@ export default function App() {
             >
               Beginner Guidelines
             </button>
+            <SupportButton label="Support" variant="link" />
+            <SupportButton label="Contact Us" variant="link" />
             {isAdmin && (
               <button
                 type="button"

@@ -15,6 +15,7 @@ import { useArena } from '../context/ArenaContext';
 import { Tournament, TournamentMode, TournamentStatus } from '../types';
 import { BannerImage } from './BannerImage';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SupportButton } from './SupportButton';
 
 interface HomeViewProps {
   onJoinTournament: (tournament: Tournament) => void;
@@ -311,6 +312,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </span>
               )}
             </button>
+            <SupportButton label="Get Help" showExternalIcon />
             {!user && (
               <button
                 type="button"
@@ -503,29 +505,32 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
-      {onGoToGuidelines && (
-        <section className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <BookOpen className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-semibold text-white">
-                New to DeeNex Esports? Read the Beginner Guidelines
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Review Free Fire UID rules, room entry timing, fair-play standards, and reward verification before joining.
-              </p>
-            </div>
+      <section className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <BookOpen className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+          <div>
+            <h2 className="text-sm font-semibold text-white">
+              Need Help or New to DeeNex Esports?
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Review Free Fire UID rules, room entry timing, or message our official Instagram support team anytime.
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={onGoToGuidelines}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            View Guidelines
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </section>
-      )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onGoToGuidelines && (
+            <button
+              type="button"
+              onClick={onGoToGuidelines}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              View Guidelines
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <SupportButton label="Contact Support" variant="primary" showExternalIcon />
+        </div>
+      </section>
     </div>
   );
 };

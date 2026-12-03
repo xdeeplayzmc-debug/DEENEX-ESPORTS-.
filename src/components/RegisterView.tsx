@@ -11,6 +11,7 @@ import {
 import { useArena } from '../context/ArenaContext';
 import { Registration, Tournament } from '../types';
 import { AdSenseSlot } from './AdSenseSlot';
+import { SupportButton } from './SupportButton';
 
 interface RegisterViewProps {
   preselectedTournamentId: string | null;
@@ -407,16 +408,19 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               Enter only your Free Fire ID Name and UID to join. Duplicates are automatically blocked.
             </p>
           </div>
-          {onGoToGuidelines && (
-            <button
-              type="button"
-              onClick={onGoToGuidelines}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-slate-800 text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              Beginner Guidelines
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onGoToGuidelines && (
+              <button
+                type="button"
+                onClick={onGoToGuidelines}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-slate-800 text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                Beginner Guidelines
+              </button>
+            )}
+            <SupportButton label="Help & Support" variant="compact" />
+          </div>
         </div>
         <AdSenseSlot
           key="ad-register-header"

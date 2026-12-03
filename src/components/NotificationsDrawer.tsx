@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { Announcement, UserWalletNotification, WalletNotificationCategory } from '../types';
+import { SupportButton } from './SupportButton';
 
 interface NotificationsDrawerProps {
   open: boolean;
@@ -327,6 +328,11 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({
               ))
             )}
           </section>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-slate-800/80 bg-[#080B12] flex items-center justify-between gap-3">
+          <span className="text-xs text-slate-400">Need match or wallet help?</span>
+          <SupportButton label="Contact Support" variant="compact" />
         </div>
       </aside>
     </div>

@@ -7,6 +7,7 @@ import {
   Coins,
   Crown,
   Edit3,
+  Headphones,
   LogOut,
   Shield,
   Trophy,
@@ -19,6 +20,7 @@ import { formatRankName } from '../utils/rankEngine';
 import { BannerImage } from './BannerImage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { RankedAvatar, RankEmblem, RankNameplate } from './RankEmblem';
+import { SupportButton } from './SupportButton';
 
 interface ProfileViewProps {
   onOpenAdmin: () => void;
@@ -252,6 +254,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               Guidelines
             </button>
           )}
+          <SupportButton label="Support" showExternalIcon />
           <button
             type="button"
             onClick={() => void logout()}
@@ -463,6 +466,23 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             Send Test Alert
           </button>
           <PWAInstallButton variant="card" />
+        </div>
+      </section>
+
+      {/* Account Settings: Help & Customer Support */}
+      <section className="bg-[#0D101B] border border-slate-800/90 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <Headphones className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-white">Help &amp; Customer Support</h2>
+            <p className="text-xs text-slate-400">
+              Need assistance with tournaments, Free Fire UID updates, or DNex Coins? Reach our official @deenex.esports support team on Instagram.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <SupportButton label="Customer Support" showExternalIcon />
+          <SupportButton label="Contact Us" variant="primary" showExternalIcon />
         </div>
       </section>
 

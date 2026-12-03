@@ -17,6 +17,7 @@ import { useArena } from '../context/ArenaContext';
 import { RoomCredential } from '../types';
 import { AdSenseSlot } from './AdSenseSlot';
 import { BannerImage } from './BannerImage';
+import { SupportButton } from './SupportButton';
 
 interface MatchLobbyViewProps {
   selectedTournamentId: string | null;
@@ -202,13 +203,16 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
         <p className="text-sm text-slate-400">
           Register for an upcoming or live Free Fire tournament first. Your lobby details and room credentials will appear here.
         </p>
-        <button
-          type="button"
-          onClick={() => onGoToRegister()}
-          className="min-h-[44px] px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-sm font-semibold cursor-pointer"
-        >
-          Register for a Tournament
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => onGoToRegister()}
+            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white text-sm font-semibold cursor-pointer"
+          >
+            Register for a Tournament
+          </button>
+          <SupportButton label="Contact Support" showExternalIcon />
+        </div>
       </div>
     );
   }
@@ -229,7 +233,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
           </p>
         </div>
 
-        <div className="sm:min-w-[280px]">
+        <div className="flex flex-wrap items-center gap-2.5 sm:min-w-[340px]">
           <label htmlFor="lobby-select" className="sr-only">
             Select Registered Tournament
           </label>
@@ -237,7 +241,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
             id="lobby-select"
             value={activeTournamentId}
             onChange={(e) => setActiveTournamentId(e.target.value)}
-            className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0D101B] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
+            className="flex-1 min-w-[200px] min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#0D101B] border border-slate-800 text-sm text-white focus:outline-none focus:border-blue-500"
           >
             {myRegistrations.map((reg) => (
               <option key={reg.tournamentId} value={reg.tournamentId}>
@@ -245,6 +249,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
               </option>
             ))}
           </select>
+          <SupportButton label="Get Help" showExternalIcon />
         </div>
       </div>
 
@@ -580,6 +585,10 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
                 <p className="text-xs text-slate-400 leading-relaxed whitespace-pre-line">
                   {activeTournament.rules || 'Standard DEENEX fair-play rules apply.'}
                 </p>
+              </div>
+              <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-slate-400">Room or match issue?</span>
+                <SupportButton label="Contact Support" variant="compact" />
               </div>
             </div>
           </div>

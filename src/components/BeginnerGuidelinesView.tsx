@@ -11,6 +11,7 @@ import {
   Trophy,
   UserCheck,
 } from 'lucide-react';
+import { SupportButton } from './SupportButton';
 
 interface BeginnerGuidelinesViewProps {
   onGoToHome: () => void;
@@ -148,6 +149,7 @@ export const BeginnerGuidelinesView: React.FC<BeginnerGuidelinesViewProps> = ({
             Join a Tournament
             <ArrowRight className="w-4 h-4" />
           </button>
+          <SupportButton label="Help & Support" showExternalIcon />
         </div>
       </section>
 
@@ -226,6 +228,7 @@ export const BeginnerGuidelinesView: React.FC<BeginnerGuidelinesViewProps> = ({
           >
             Register Now
           </button>
+          <SupportButton label="Contact Us" showExternalIcon />
         </div>
       </section>
     </div>
