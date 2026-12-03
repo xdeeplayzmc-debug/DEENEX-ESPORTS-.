@@ -44,11 +44,11 @@ test('3. Navigation, Footer, Home, Profile, Settings, Tournament, Lobby, and Gui
     },
     {
       file: 'src/App.tsx',
-      expectedTokens: ['getSupportAnchorProps(\'Support\')', 'label="Support"', 'label="Contact Us"'],
+      expectedTokens: ['getSupportAnchorProps(\'Support\')', 'label="Support"', 'label="Contact Us"', 'Admin Panel'],
     },
     {
       file: 'src/components/HomeView.tsx',
-      expectedTokens: ['label="Get Help"', 'label="Contact Support"'],
+      expectedTokens: ['label="Support"', 'label="Contact Support"'],
     },
     {
       file: 'src/components/ProfileView.tsx',
@@ -64,7 +64,7 @@ test('3. Navigation, Footer, Home, Profile, Settings, Tournament, Lobby, and Gui
     },
     {
       file: 'src/components/MatchLobbyView.tsx',
-      expectedTokens: ['label="Get Help"', 'label="Contact Support"'],
+      expectedTokens: ['label="Support"', 'label="Contact Support"'],
     },
     {
       file: 'src/components/BeginnerGuidelinesView.tsx',

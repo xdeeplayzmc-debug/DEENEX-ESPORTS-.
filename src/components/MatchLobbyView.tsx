@@ -249,7 +249,7 @@ export const MatchLobbyView: React.FC<MatchLobbyViewProps> = ({
               </option>
             ))}
           </select>
-          <SupportButton label="Get Help" showExternalIcon />
+          <SupportButton label="Support" showExternalIcon />
         </div>
       </div>
 

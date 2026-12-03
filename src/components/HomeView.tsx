@@ -312,7 +312,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </span>
               )}
             </button>
-            <SupportButton label="Get Help" showExternalIcon />
+            <SupportButton label="Support" showExternalIcon />
             {!user && (
               <button
                 type="button"

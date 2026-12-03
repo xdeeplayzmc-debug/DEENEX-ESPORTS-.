@@ -169,7 +169,7 @@ export default function App() {
       <SplashScreen ready={authReady && !dataLoading} />
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 h-14 bg-[#06070B]/90 backdrop-blur-md border-b border-slate-800/80">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 md:gap-6">
           <button
             type="button"
             onClick={() => handleTabChange('home')}
@@ -229,12 +229,11 @@ export default function App() {
             </a>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <SupportButton label="Support" variant="compact" className="md:hidden px-2.5" />
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setNotificationsOpen(true)}
-              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
+              className="relative min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
               aria-label={`Notifications (${totalAlertCount})`}
             >
               <Bell className="w-5 h-5" />
@@ -249,10 +248,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleTabChange(activeTab === 'admin' ? 'home' : 'admin')}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Shield className="w-3.5 h-3.5" />
-                {activeTab === 'admin' ? 'Player View' : 'Admin Panel'}
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span>{activeTab === 'admin' ? 'Player View' : 'Admin Panel'}</span>
               </button>
             ) : !user ? (
               <button
