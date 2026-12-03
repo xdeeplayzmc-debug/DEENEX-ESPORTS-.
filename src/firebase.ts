@@ -17,7 +17,7 @@ export const ASSETS = {
   bannerDuo: '/src/assets/images/banner_purgatory_duo_1795679938241.jpg',
   bannerSolo: '/src/assets/images/banner_kalahari_solo_1795679940051.jpg',
   defaultAvatar: '/src/assets/images/avatar_pro_player_1795679939487.jpg',
-  phonePeQr: '/assets/phonepe-qr-only.png',
+  phonePeQr: '/assets/aistudio/IMG_20261203_233350_f619e4ea.jpg',
   brandLogo: '/assets/aistudio/file_000000008d5081f4b483e6962881d2d0_88fd1279.png',
   splashLoading: '/assets/aistudio/file_0000000036e88208aa65ed48148e563c_52197289.png',
 };
