@@ -12,10 +12,13 @@ import {
   Crown,
   Megaphone,
   ShieldAlert,
+  Swords,
   TimerOff,
   TrendingUp,
+  UserCheck,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { Announcement, UserWalletNotification, WalletNotificationCategory } from '../types';
@@ -53,6 +56,16 @@ function getWalletNotifMeta(category: WalletNotificationCategory): {
       return { icon: Crown, accent: 'text-amber-300 bg-amber-500/15 border-amber-500/35' };
     case 'rank_update':
       return { icon: TrendingUp, accent: 'text-violet-300 bg-violet-500/15 border-violet-500/35' };
+    case 'rival_request':
+      return { icon: Swords, accent: 'text-blue-300 bg-blue-500/15 border-blue-500/35' };
+    case 'rival_accepted':
+      return { icon: UserCheck, accent: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35' };
+    case 'rival_overtake':
+      return { icon: Zap, accent: 'text-violet-300 bg-violet-500/15 border-violet-500/35' };
+    case 'rival_rank_up':
+      return { icon: Crown, accent: 'text-amber-300 bg-amber-500/15 border-amber-500/35' };
+    case 'rival_h2h_result':
+      return { icon: Swords, accent: 'text-amber-300 bg-amber-500/15 border-amber-500/35' };
     case 'security_warning':
     default:
       return { icon: ShieldAlert, accent: 'text-red-400 bg-red-500/15 border-red-500/30' };

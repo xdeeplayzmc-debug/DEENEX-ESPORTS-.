@@ -1098,4 +1098,249 @@ export const expirePendingReferralsScheduled = onSchedule('every 6 hours', async
   await batch.commit();
 });
 
+// ==========================================
+// DEENEX RIVAL SYSTEM CLOUD FUNCTIONS
+// ==========================================
+
+const MAX_ACTIVE_RIVALS_FN = 3;
+
+function sortedPairFn(uid1: string, uid2: string): { userA: string; userB: string; pairId: string } {
+  const userA = uid1 < uid2 ? uid1 : uid2;
+  const userB = uid1 < uid2 ? uid2 : uid1;
+  return { userA, userB, pairId: `${userA}__${userB}` };
+}
+
+export const sendRivalRequestFn = onCall(async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid || !auth.token.email_verified) {
+    throw new HttpsError('unauthenticated', 'Verified authentication is required.');
+  }
+  const receiverUid = String(request.data?.receiverUid || '').trim();
+  if (!receiverUid || receiverUid === auth.uid) {
+    throw new HttpsError('invalid-argument', 'Valid other receiverUid is required.');
+  }
+
+  const { pairId } = sortedPairFn(auth.uid, receiverUid);
+  return db.runTransaction(async (tx) => {
+    const [
+      senderDirSnap,
+      receiverDirSnap,
+      senderRosterSnap,
+      receiverRosterSnap,
+      rivalrySnap,
+      reqSnap,
+      block1Snap,
+      block2Snap,
+    ] = await Promise.all([
+      tx.get(db.doc(`player_directory/${auth.uid}`)),
+      tx.get(db.doc(`player_directory/${receiverUid}`)),
+      tx.get(db.doc(`rival_rosters/${auth.uid}`)),
+      tx.get(db.doc(`rival_rosters/${receiverUid}`)),
+      tx.get(db.doc(`rivalries/${pairId}`)),
+      tx.get(db.doc(`rival_requests/${pairId}`)),
+      tx.get(db.doc(`rival_blocks/${auth.uid}__${receiverUid}`)),
+      tx.get(db.doc(`rival_blocks/${receiverUid}__${auth.uid}`)),
+    ]);
+
+    if (!receiverDirSnap.exists || receiverDirSnap.data()?.isBanned) {
+      throw new HttpsError('failed-precondition', 'Target player not found or suspended.');
+    }
+    if (senderDirSnap.exists && senderDirSnap.data()?.isBanned) {
+      throw new HttpsError('permission-denied', 'Suspended accounts cannot send rival requests.');
+    }
+    if (block1Snap.exists || block2Snap.exists) {
+      throw new HttpsError('permission-denied', 'Rival request blocked by user settings.');
+    }
+    if (rivalrySnap.exists) {
+      throw new HttpsError('already-exists', 'Active rivalry already exists.');
+    }
+    if (reqSnap.exists && reqSnap.data()?.status === 'Pending') {
+      throw new HttpsError('already-exists', 'A pending rival request already exists.');
+    }
+
+    const sCount = senderRosterSnap.exists ? Number(senderRosterSnap.data()?.activeCount || 0) : 0;
+    const rCount = receiverRosterSnap.exists ? Number(receiverRosterSnap.data()?.activeCount || 0) : 0;
+    if (sCount >= MAX_ACTIVE_RIVALS_FN || rCount >= MAX_ACTIVE_RIVALS_FN) {
+      throw new HttpsError('resource-exhausted', `Maximum ${MAX_ACTIVE_RIVALS_FN} active rivals limit reached.`);
+    }
+
+    const sDir = senderDirSnap.data() || {};
+    const rDir = receiverDirSnap.data()!;
+    tx.set(db.doc(`rival_requests/${pairId}`), {
+      id: pairId,
+      senderUid: auth.uid,
+      receiverUid,
+      participants: [auth.uid, receiverUid].sort(),
+      senderName: String(sDir.ign || sDir.displayName || auth.token.name || 'Player').slice(0, 80),
+      senderUsername: String(sDir.username || '').slice(0, 40),
+      senderPhoto: String(sDir.photoURL || '').slice(0, 500),
+      receiverName: String(rDir.ign || rDir.displayName || 'Player').slice(0, 80),
+      receiverUsername: String(rDir.username || '').slice(0, 40),
+      receiverPhoto: String(rDir.photoURL || '').slice(0, 500),
+      status: 'Pending',
+      createdAt: reqSnap.exists ? reqSnap.data()?.createdAt || FieldValue.serverTimestamp() : FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return { ok: true, requestId: pairId };
+  });
+});
+
+export const respondRivalRequestFn = onCall(async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid || !auth.token.email_verified) {
+    throw new HttpsError('unauthenticated', 'Verified authentication is required.');
+  }
+  const requestId = String(request.data?.requestId || '').trim();
+  const action = String(request.data?.action || '').trim();
+  if (!requestId || !['accept', 'reject', 'cancel'].includes(action)) {
+    throw new HttpsError('invalid-argument', 'Valid requestId and action required.');
+  }
+
+  return db.runTransaction(async (tx) => {
+    const reqRef = db.doc(`rival_requests/${requestId}`);
+    const reqSnap = await tx.get(reqRef);
+    if (!reqSnap.exists) {
+      throw new HttpsError('not-found', 'Rival request not found.');
+    }
+    const req = reqSnap.data()!;
+    if (req.status !== 'Pending') {
+      throw new HttpsError('failed-precondition', 'Rival request is no longer pending.');
+    }
+
+    if (action === 'cancel') {
+      if (req.senderUid !== auth.uid) {
+        throw new HttpsError('permission-denied', 'Only sender can cancel.');
+      }
+      tx.update(reqRef, { status: 'Cancelled', updatedAt: FieldValue.serverTimestamp() });
+      return { ok: true, status: 'Cancelled' };
+    }
+
+    if (action === 'reject') {
+      if (req.receiverUid !== auth.uid) {
+        throw new HttpsError('permission-denied', 'Only receiver can reject.');
+      }
+      tx.update(reqRef, { status: 'Rejected', updatedAt: FieldValue.serverTimestamp() });
+      return { ok: true, status: 'Rejected' };
+    }
+
+    if (req.receiverUid !== auth.uid) {
+      throw new HttpsError('permission-denied', 'Only receiver can accept.');
+    }
+
+    const { userA, userB, pairId } = sortedPairFn(req.senderUid, req.receiverUid);
+    const [rivalrySnap, rosterASnap, rosterBSnap] = await Promise.all([
+      tx.get(db.doc(`rivalries/${pairId}`)),
+      tx.get(db.doc(`rival_rosters/${userA}`)),
+      tx.get(db.doc(`rival_rosters/${userB}`)),
+    ]);
+    if (rivalrySnap.exists) {
+      throw new HttpsError('already-exists', 'Rivalry already active.');
+    }
+
+    const listA: string[] = rosterASnap.exists ? rosterASnap.data()?.activeRivalUids || [] : [];
+    const listB: string[] = rosterBSnap.exists ? rosterBSnap.data()?.activeRivalUids || [] : [];
+    const nextA = Array.from(new Set([...listA, userB]));
+    const nextB = Array.from(new Set([...listB, userA]));
+    if (nextA.length > MAX_ACTIVE_RIVALS_FN || nextB.length > MAX_ACTIVE_RIVALS_FN) {
+      throw new HttpsError('resource-exhausted', `Maximum ${MAX_ACTIVE_RIVALS_FN} active rivals limit reached.`);
+    }
+
+    const userAName = userA === req.senderUid ? req.senderName : req.receiverName;
+    const userBName = userB === req.senderUid ? req.senderName : req.receiverName;
+
+    tx.update(reqRef, { status: 'Accepted', updatedAt: FieldValue.serverTimestamp() });
+    tx.set(db.doc(`rivalries/${pairId}`), {
+      id: pairId,
+      userA,
+      userB,
+      participants: [userA, userB],
+      userAName,
+      userBName,
+      winsA: 0,
+      winsB: 0,
+      draws: 0,
+      totalMatches: 0,
+      lastMatchAtMs: 0,
+      status: 'Active',
+      createdByRequestId: requestId,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(db.doc(`rival_rosters/${userA}`), {
+      uid: userA,
+      activeRivalUids: nextA,
+      activeCount: nextA.length,
+      lastAction: 'accept',
+      lastPairId: pairId,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(db.doc(`rival_rosters/${userB}`), {
+      uid: userB,
+      activeRivalUids: nextB,
+      activeCount: nextB.length,
+      lastAction: 'accept',
+      lastPairId: pairId,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return { ok: true, status: 'Accepted', pairId };
+  });
+});
+
+export const removeRivalryFn = onCall(async (request) => {
+  const auth = request.auth;
+  if (!auth?.uid || !auth.token.email_verified) {
+    throw new HttpsError('unauthenticated', 'Verified authentication is required.');
+  }
+  const pairId = String(request.data?.pairId || '').trim();
+  if (!pairId) {
+    throw new HttpsError('invalid-argument', 'pairId is required.');
+  }
+
+  return db.runTransaction(async (tx) => {
+    const rivalryRef = db.doc(`rivalries/${pairId}`);
+    const rivalrySnap = await tx.get(rivalryRef);
+    if (!rivalrySnap.exists) {
+      throw new HttpsError('not-found', 'Rivalry not found.');
+    }
+    const r = rivalrySnap.data()!;
+    if (!Array.isArray(r.participants) || !r.participants.includes(auth.uid)) {
+      throw new HttpsError('permission-denied', 'Unauthorized to remove this rivalry.');
+    }
+    const [rosterASnap, rosterBSnap, reqSnap] = await Promise.all([
+      tx.get(db.doc(`rival_rosters/${r.userA}`)),
+      tx.get(db.doc(`rival_rosters/${r.userB}`)),
+      tx.get(db.doc(`rival_requests/${pairId}`)),
+    ]);
+
+    tx.delete(rivalryRef);
+    if (reqSnap.exists) {
+      tx.update(reqSnap.ref, { status: 'Removed', updatedAt: FieldValue.serverTimestamp() });
+    }
+    if (rosterASnap.exists) {
+      const nextA = (rosterASnap.data()?.activeRivalUids || []).filter((u: string) => u !== r.userB);
+      tx.update(rosterASnap.ref, {
+        activeRivalUids: nextA,
+        activeCount: nextA.length,
+        lastAction: 'remove',
+        lastPairId: pairId,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    if (rosterBSnap.exists) {
+      const nextB = (rosterBSnap.data()?.activeRivalUids || []).filter((u: string) => u !== r.userA);
+      tx.update(rosterBSnap.ref, {
+        activeRivalUids: nextB,
+        activeCount: nextB.length,
+        lastAction: 'remove',
+        lastPairId: pairId,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    return { ok: true };
+  });
+});
+
+
 

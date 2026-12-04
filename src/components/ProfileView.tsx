@@ -20,6 +20,7 @@ import {
   Settings,
   Shield,
   Sparkles,
+  Swords,
   Trophy,
   UserPlus,
   Users,
@@ -54,6 +55,7 @@ interface ProfileViewProps {
   onGoToReferrals?: () => void;
   onGoToMissions?: () => void;
   onGoToRanks?: () => void;
+  onGoToRivals?: () => void;
   onGoToGuidelines?: () => void;
 }
 
@@ -67,6 +69,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onGoToReferrals,
   onGoToMissions,
   onGoToRanks,
+  onGoToRivals,
   onGoToGuidelines,
 }) => {
   const {
@@ -82,6 +85,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     myRegistrations,
     myReferralCode,
     myReferrals,
+    myRivalries,
     evaluatedMissions,
     playerXp,
     playerLevelInfo,
@@ -323,6 +327,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <Edit3 className="w-3.5 h-3.5 text-blue-300" />
               Edit Profile
             </button>
+            {onGoToRivals && (
+              <button
+                type="button"
+                onClick={onGoToRivals}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0B1020] hover:bg-[#131932] border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Swords className="w-3.5 h-3.5 text-violet-400" />
+                Rivals ({myRivalries.length}/3)
+              </button>
+            )}
             {isAdmin && (
               <button
                 type="button"

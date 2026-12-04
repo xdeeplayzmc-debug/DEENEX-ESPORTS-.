@@ -498,7 +498,8 @@
             "SeasonReset",
             "LegendException",
             "ReferralAdjustment",
-            "MissionAdjustment"
+            "MissionAdjustment",
+            "RivalModeration"
           ]
         },
         "amount": {
@@ -646,6 +647,11 @@
           "minLength": 0,
           "maxLength": 500
         },
+        "playerCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
         "isBanned": {
           "type": "boolean"
         },
@@ -732,7 +738,12 @@
             "rank_up",
             "rank_update",
             "referral_reward",
-            "mission_reward"
+            "mission_reward",
+            "rival_request",
+            "rival_accepted",
+            "rival_overtake",
+            "rival_rank_up",
+            "rival_h2h_result"
           ]
         },
         "title": {
@@ -1287,6 +1298,21 @@
         },
         "leadMinutes": {
           "type": "number"
+        },
+        "rivalRequests": {
+          "type": "boolean"
+        },
+        "rivalAccepted": {
+          "type": "boolean"
+        },
+        "rivalOvertakes": {
+          "type": "boolean"
+        },
+        "rivalRankUps": {
+          "type": "boolean"
+        },
+        "rivalH2h": {
+          "type": "boolean"
         },
         "updatedAt": {
           "type": "string",
@@ -2115,6 +2141,144 @@
         "claimedBy",
         "createdAt"
       ]
+    },
+    "RivalRoster": {
+      "title": "RivalRoster",
+      "description": "Atomic per-player active rival slot tracker enforcing the hard maximum of 3 active rivals.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeRivalUids": { "type": "array" },
+        "activeCount": { "type": "number" },
+        "lastAction": { "type": "string", "enum": ["init", "accept", "remove", "admin"] },
+        "lastPairId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "activeRivalUids", "activeCount", "lastAction", "lastPairId", "updatedAt"]
+    },
+    "RivalRequest": {
+      "title": "RivalRequest",
+      "description": "Canonical sorted-pair rival invitation preventing duplicate or simultaneous reverse requests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderUsername": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "senderPhoto": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "receiverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "receiverUsername": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "receiverPhoto": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Pending", "Accepted", "Rejected", "Cancelled", "Removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "senderUid", "receiverUid", "participants",
+        "senderName", "senderUsername", "senderPhoto",
+        "receiverName", "receiverUsername", "receiverPhoto",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "RivalRelationship": {
+      "title": "RivalRelationship",
+      "description": "Active canonical sorted-pair rivalry storing strictly admin/server-verified H2H wins, losses, and draws.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "userAName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "userBName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "winsA": { "type": "number" },
+        "winsB": { "type": "number" },
+        "draws": { "type": "number" },
+        "totalMatches": { "type": "number" },
+        "lastMatchAtMs": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active"] },
+        "createdByRequestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "userA", "userB", "participants", "userAName", "userBName",
+        "winsA", "winsB", "draws", "totalMatches", "lastMatchAtMs",
+        "status", "createdByRequestId", "createdAt", "updatedAt"
+      ]
+    },
+    "RivalMatchRecord": {
+      "title": "RivalMatchRecord",
+      "description": "Immutable verified head-to-head tournament outcome derived solely from admin-verified matches where both rivals played.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tournamentTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "seasonId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pairId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userA": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userB": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "userAName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "userBName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "placementA": { "type": "number" },
+        "placementB": { "type": "number" },
+        "killsA": { "type": "number" },
+        "killsB": { "type": "number" },
+        "winnerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "outcome": { "type": "string", "enum": ["A_WIN", "B_WIN", "DRAW"] },
+        "status": { "type": "string", "enum": ["Verified", "Invalidated"] },
+        "verifiedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "processedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "tournamentId", "tournamentTitle", "seasonId", "pairId",
+        "userA", "userB", "participants", "userAName", "userBName",
+        "placementA", "placementB", "killsA", "killsB",
+        "winnerUid", "outcome", "status", "verifiedBy", "processedAtMs", "createdAt"
+      ]
+    },
+    "RivalBlockRecord": {
+      "title": "RivalBlockRecord",
+      "description": "Player-to-player rivalry block preventing unsolicited rival requests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "blockerUid", "blockedUid", "blockedName", "reason", "createdAt"]
+    },
+    "RivalReport": {
+      "title": "RivalReport",
+      "description": "Player-submitted rivalry abuse/fraud report reviewed and resolved strictly by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pairId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "details": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "status": { "type": "string", "enum": ["Open", "Investigating", "Resolved", "Dismissed"] },
+        "resolutionNote": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "reviewedBy": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "reporterUid", "reporterName", "targetUid", "targetName", "pairId",
+        "reason", "details", "status", "resolutionNote", "reviewedBy", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2257,6 +2421,30 @@
     "/missionClaims/{claimId}": {
       "schema": { "$ref": "#/entities/MissionClaim" },
       "description": "Immutable idempotent mission reward claim receipts keyed as mc_{userId}_{missionId}_{periodKey}."
+    },
+    "/rival_rosters/{userId}": {
+      "schema": { "$ref": "#/entities/RivalRoster" },
+      "description": "Atomic active-rival slot counter per player enforcing the 3-rival maximum."
+    },
+    "/rival_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/RivalRequest" },
+      "description": "Canonical pair-keyed rival invitations with anti-duplicate and block checks."
+    },
+    "/rivalries/{pairId}": {
+      "schema": { "$ref": "#/entities/RivalRelationship" },
+      "description": "Active canonical pair rivalries and admin/server-verified H2H summary records."
+    },
+    "/rival_match_records/{recordId}": {
+      "schema": { "$ref": "#/entities/RivalMatchRecord" },
+      "description": "Verified head-to-head match logs created strictly when admins verify shared tournaments."
+    },
+    "/rival_blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/RivalBlockRecord" },
+      "description": "Per-user rival block list keyed by {blockerUid}__{blockedUid}."
+    },
+    "/rival_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/RivalReport" },
+      "description": "Rivalry abuse and suspicious-activity reports moderated by admins."
     }
   }
 }

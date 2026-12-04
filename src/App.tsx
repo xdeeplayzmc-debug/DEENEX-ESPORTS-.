@@ -27,6 +27,7 @@ import { RanksView } from './components/RanksView';
 import { ReferralCenterView } from './components/ReferralCenterView';
 import { RegisterView } from './components/RegisterView';
 import { RewardsView } from './components/RewardsView';
+import { RivalsView } from './components/RivalsView';
 import { SplashScreen } from './components/SplashScreen';
 import { SupportButton } from './components/SupportButton';
 import { WalletView } from './components/WalletView';
@@ -211,6 +212,17 @@ export default function App() {
             })}
             <button
               type="button"
+              onClick={() => handleTabChange('rivals')}
+              className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'rivals'
+                  ? 'border-blue-500 text-white font-semibold'
+                  : 'border-transparent hover:text-white'
+              }`}
+            >
+              Rivals
+            </button>
+            <button
+              type="button"
               onClick={() => handleTabChange('wallet')}
               className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'wallet'
@@ -382,6 +394,7 @@ export default function App() {
               onEnterLobby={handleEnterLobby}
               onGoToRewards={() => handleTabChange('rewards')}
               onGoToWallet={() => handleTabChange('wallet')}
+              onGoToRivals={() => handleTabChange('rivals')}
               onGoToGuidelines={() => handleTabChange('guidelines')}
               onOpenAdmin={() => handleTabChange('admin')}
               onEditTournament={(t) => {
@@ -418,7 +431,8 @@ export default function App() {
               }}
             />
           )}
-          {activeTab === 'ranks' && <RanksView />}
+          {activeTab === 'ranks' && <RanksView onGoToRivals={() => handleTabChange('rivals')} />}
+          {activeTab === 'rivals' && <RivalsView />}
           {activeTab === 'rewards' && <RewardsView />}
           {activeTab === 'referrals' && (
             <ReferralCenterView
@@ -443,6 +457,7 @@ export default function App() {
               onGoToReferrals={() => handleTabChange('referrals')}
               onGoToMissions={() => handleTabChange('missions')}
               onGoToRanks={() => handleTabChange('ranks')}
+              onGoToRivals={() => handleTabChange('rivals')}
               onGoToGuidelines={() => handleTabChange('guidelines')}
             />
           )}
@@ -481,6 +496,13 @@ export default function App() {
               className="hover:text-slate-300 cursor-pointer"
             >
               Competitive Ranks
+            </button>
+            <button
+              type="button"
+              onClick={() => handleTabChange('rivals')}
+              className="hover:text-slate-300 cursor-pointer"
+            >
+              DeeNex Rivals
             </button>
             <button
               type="button"

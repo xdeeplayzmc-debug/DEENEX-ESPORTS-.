@@ -9,6 +9,7 @@ export type AppTab =
   | 'register'
   | 'wallet'
   | 'ranks'
+  | 'rivals'
   | 'lobby'
   | 'rewards'
   | 'profile'
@@ -189,7 +190,8 @@ export interface AdminAuditLog {
     | 'SeasonReset'
     | 'LegendException'
     | 'ReferralAdjustment'
-    | 'MissionAdjustment';
+    | 'MissionAdjustment'
+    | 'RivalModeration';
   amount: number;
   balanceBefore: number;
   balanceAfter: number;
@@ -213,6 +215,7 @@ export interface SecurityEvent {
 
 export interface PlayerDirectoryEntry {
   uid: string;
+  playerCode?: string;
   username: string;
   ign: string;
   displayName: string;
@@ -234,7 +237,12 @@ export type WalletNotificationCategory =
   | 'rank_up'
   | 'rank_update'
   | 'referral_reward'
-  | 'mission_reward';
+  | 'mission_reward'
+  | 'rival_request'
+  | 'rival_accepted'
+  | 'rival_overtake'
+  | 'rival_rank_up'
+  | 'rival_h2h_result';
 
 export interface UserWalletNotification {
   id: string;
@@ -384,6 +392,11 @@ export interface NotificationPreference {
   userId: string;
   pushEnabled: boolean;
   leadMinutes: number;
+  rivalRequests?: boolean;
+  rivalAccepted?: boolean;
+  rivalOvertakes?: boolean;
+  rivalRankUps?: boolean;
+  rivalH2h?: boolean;
   updatedAt?: Timestamp | unknown;
 }
 
@@ -748,5 +761,140 @@ export interface MissionClaim {
   claimedBy: string;
   createdAt?: Timestamp | unknown;
 }
+
+// ==========================================
+// DEENEX ESPORTS RIVAL SYSTEM
+// ==========================================
+
+export type RivalRequestStatus = 'Pending' | 'Accepted' | 'Rejected' | 'Cancelled' | 'Removed';
+export type RivalryStatus = 'Active';
+export type RivalReportStatus = 'Open' | 'Investigating' | 'Resolved' | 'Dismissed';
+export type RivalMatchOutcome = 'A_WIN' | 'B_WIN' | 'DRAW';
+
+export interface RivalRoster {
+  uid: string;
+  activeRivalUids: string[];
+  activeCount: number;
+  lastAction: 'init' | 'accept' | 'remove' | 'admin';
+  lastPairId: string;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface RivalRequest {
+  id: string; // canonical sorted pairId: `${minUid}__${maxUid}`
+  senderUid: string;
+  receiverUid: string;
+  participants: string[];
+  senderName: string;
+  senderUsername: string;
+  senderPhoto: string;
+  receiverName: string;
+  receiverUsername: string;
+  receiverPhoto: string;
+  status: RivalRequestStatus;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface RivalRelationship {
+  id: string; // canonical sorted pairId: `${minUid}__${maxUid}`
+  userA: string; // lexicographically smaller UID
+  userB: string; // lexicographically larger UID
+  participants: string[];
+  userAName: string;
+  userBName: string;
+  winsA: number;
+  winsB: number;
+  draws: number;
+  totalMatches: number;
+  lastMatchAtMs: number;
+  status: RivalryStatus;
+  createdByRequestId: string;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface RivalMatchRecord {
+  id: string; // `${tournamentId}__${pairId}`
+  tournamentId: string;
+  tournamentTitle: string;
+  seasonId: string;
+  pairId: string;
+  userA: string;
+  userB: string;
+  participants: string[];
+  userAName: string;
+  userBName: string;
+  placementA: number;
+  placementB: number;
+  killsA: number;
+  killsB: number;
+  winnerUid: string; // userA | userB | 'DRAW'
+  outcome: RivalMatchOutcome;
+  status: 'Verified' | 'Invalidated';
+  verifiedBy: string;
+  processedAtMs: number;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface RivalBlockRecord {
+  id: string; // `${blockerUid}__${blockedUid}`
+  blockerUid: string;
+  blockedUid: string;
+  blockedName: string;
+  reason: string;
+  createdAt?: Timestamp | unknown;
+}
+
+export interface RivalReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetUid: string;
+  targetName: string;
+  pairId: string;
+  reason: string;
+  details: string;
+  status: RivalReportStatus;
+  resolutionNote: string;
+  reviewedBy: string;
+  createdAt?: Timestamp | unknown;
+  updatedAt?: Timestamp | unknown;
+}
+
+export interface RivalComparisonRow {
+  key:
+    | 'currentRank'
+    | 'dr'
+    | 'verifiedWins'
+    | 'verifiedTournaments'
+    | 'winRate'
+    | 'seasonPerformance'
+    | 'highestRank';
+  label: string;
+  selfDisplay: string;
+  rivalDisplay: string;
+  selfUnavailable: boolean;
+  rivalUnavailable: boolean;
+  advantage: 'self' | 'rival' | 'tie' | 'unavailable';
+}
+
+export interface RivalLeaderboardEntry {
+  uid: string;
+  displayName: string;
+  ign: string;
+  username: string;
+  photoURL: string;
+  playerCode: string;
+  tier: RankTier | null;
+  division: RankDivision;
+  dr: number | null;
+  rivalryScore: number;
+  verifiedH2hWins: number;
+  verifiedH2hMatches: number;
+  activeRivalCount: number;
+  activeRivalryStatus: 'Active' | 'Available';
+}
+
 
 

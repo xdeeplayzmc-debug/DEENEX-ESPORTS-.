@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   FileSearch,
+  Flag,
   Gift,
   KeyRound,
   LayoutDashboard,
@@ -44,6 +45,7 @@ import { ASSETS, BANNER_PRESETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
 import { AdminRanksPanel } from './AdminRanksPanel';
 import { AdminReferralsMissionsPanel } from './AdminReferralsMissionsPanel';
+import { AdminRivalsPanel } from './AdminRivalsPanel';
 import {
   AdminAuditLog,
   AdminWalletAction,
@@ -76,6 +78,7 @@ type AdminSection =
   | 'announcements'
   | 'results'
   | 'ranks'
+  | 'rivals'
   | 'referrals'
   | 'missions'
   | 'users';
@@ -135,6 +138,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     allUsers,
     adminUids,
     allReferrals,
+    allAdminRivalReports,
     missions,
     results,
     announcements,
@@ -863,6 +867,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     { key: 'announcements', label: 'Notifications', icon: BellRing },
     { key: 'results', label: 'Results & Rewards', icon: Trophy },
     { key: 'ranks', label: 'Ranks & Seasons', icon: Crown },
+    {
+      key: 'rivals',
+      label: `Rivals (${allAdminRivalReports.filter((r) => r.status === 'Open' || r.status === 'Investigating').length})`,
+      icon: Flag,
+    },
     {
       key: 'referrals',
       label: `Referrals (${allReferrals.filter((r) => r.status === 'Pending').length})`,
@@ -3586,6 +3595,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       )}
 
       {section === 'ranks' && <AdminRanksPanel />}
+      {section === 'rivals' && <AdminRivalsPanel />}
       {section === 'referrals' && <AdminReferralsMissionsPanel mode="referrals" />}
       {section === 'missions' && <AdminReferralsMissionsPanel mode="missions" />}
         </motion.div>

@@ -10,6 +10,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Swords,
   TrendingUp,
   Trophy,
 } from 'lucide-react';
@@ -60,7 +61,11 @@ function formatDateCompact(ts: unknown): string {
   }
 }
 
-export const RanksView: React.FC = () => {
+interface RanksViewProps {
+  onGoToRivals?: () => void;
+}
+
+export const RanksView: React.FC<RanksViewProps> = ({ onGoToRivals }) => {
   const {
     user,
     authReady,
@@ -178,6 +183,16 @@ export const RanksView: React.FC = () => {
               {legendCount} / {rankConfig.legendMaxSlots}
             </p>
           </div>
+          {onGoToRivals && (
+            <button
+              type="button"
+              onClick={onGoToRivals}
+              className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-[#0D101B] hover:bg-[#14192C] border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Swords className="w-4 h-4 text-violet-400" />
+              DeeNex Rivals
+            </button>
+          )}
         </div>
       </div>
 

@@ -7,6 +7,7 @@ import {
   Clock,
   Pencil,
   ShieldCheck,
+  Swords,
   Trophy,
   Users,
   Wallet,
@@ -22,6 +23,7 @@ interface HomeViewProps {
   onEnterLobby: (tournamentId: string) => void;
   onGoToRewards: () => void;
   onGoToWallet: () => void;
+  onGoToRivals?: () => void;
   onGoToGuidelines?: () => void;
   onOpenAdmin: () => void;
   onEditTournament?: (tournament: Tournament) => void;
@@ -35,6 +37,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onEnterLobby,
   onGoToRewards,
   onGoToWallet,
+  onGoToRivals,
   onGoToGuidelines,
   onOpenAdmin,
   onEditTournament,
@@ -312,6 +315,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </span>
               )}
             </button>
+            {onGoToRivals && (
+              <button
+                type="button"
+                onClick={onGoToRivals}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D101B] hover:bg-[#13182A] border border-violet-500/40 text-violet-200 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Swords className="w-4 h-4 text-violet-400" />
+                DeeNex Rivals
+              </button>
+            )}
             <SupportButton label="Support" showExternalIcon />
             {!user && (
               <button

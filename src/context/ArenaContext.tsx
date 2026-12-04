@@ -65,6 +65,12 @@ import {
   ReferralTransaction,
   Registration,
   RegistrationStatus,
+  RivalBlockRecord,
+  RivalMatchRecord,
+  RivalRelationship,
+  RivalReport,
+  RivalRequest,
+  RivalRoster,
   RoomCredential,
   SeasonRecord,
   SeasonSnapshot,
@@ -137,6 +143,18 @@ import {
   getMissionPeriodKey,
   validateMissionClaimAttempt,
 } from '../utils/missionEngine';
+import {
+  evaluateHeadToHeadFromMatch,
+  getCanonicalRivalPairId,
+  getDeeNexPlayerCode,
+  getRivalBlockId,
+  getSortedRivalPair,
+  matchPlayerSearchQuery,
+  validateAcceptRivalRequest,
+  validateRejectOrCancelRivalRequest,
+  validateRemoveRivalry,
+  validateSendRivalRequest,
+} from '../utils/rivalEngine';
 
 const REMINDER_LEAD_MS = 5 * 60 * 1000; // 5 minutes before match start
 
@@ -395,6 +413,69 @@ interface ArenaContextValue {
     missionId: string;
     periodKey?: string;
   }) => Promise<void>;
+
+  // DeeNex Rival System
+  myRivalRoster: RivalRoster | null;
+  myRivalRequests: RivalRequest[];
+  myRivalries: RivalRelationship[];
+  allActiveRivalries: RivalRelationship[];
+  myRivalMatchRecords: RivalMatchRecord[];
+  allVerifiedRivalMatchRecords: RivalMatchRecord[];
+  myRivalBlocks: RivalBlockRecord[];
+  myRivalReports: RivalReport[];
+  rivalPlayerDirCache: Record<string, PlayerDirectoryEntry>;
+  allAdminRivalries: RivalRelationship[];
+  allAdminRivalReports: RivalReport[];
+  searchPlayersForRival: (queryText: string) => Promise<
+    Array<{
+      uid: string;
+      playerCode: string;
+      displayName: string;
+      ign: string;
+      username: string;
+      photoURL: string;
+      isBanned: boolean;
+      rankProfile: RankProfile | null;
+      activeRivalCount: number;
+      blockedBySelf: boolean;
+      blockedByTarget: boolean;
+    }>
+  >;
+  fetchPublicRivalTarget: (targetUid: string) => Promise<{
+    directory: PlayerDirectoryEntry | null;
+    rankProfile: RankProfile | null;
+    activeRivalCount: number;
+    blockedBySelf: boolean;
+    blockedByTarget: boolean;
+  }>;
+  sendRivalRequest: (targetUid: string) => Promise<void>;
+  acceptRivalRequest: (requestId: string) => Promise<void>;
+  rejectRivalRequest: (requestId: string) => Promise<void>;
+  cancelRivalRequest: (requestId: string) => Promise<void>;
+  removeRivalry: (pairId: string) => Promise<void>;
+  blockPlayerForRival: (targetUid: string, targetName: string, reason?: string) => Promise<void>;
+  unblockPlayerForRival: (targetUid: string) => Promise<void>;
+  reportRival: (payload: {
+    targetUid: string;
+    targetName: string;
+    pairId?: string;
+    reason: string;
+    details?: string;
+  }) => Promise<void>;
+  updateRivalNotificationPrefs: (
+    updates: Partial<
+      Pick<
+        NotificationPreference,
+        'rivalRequests' | 'rivalAccepted' | 'rivalOvertakes' | 'rivalRankUps' | 'rivalH2h'
+      >
+    >,
+  ) => Promise<void>;
+  adminResolveRivalReport: (
+    reportId: string,
+    status: RivalReport['status'],
+    resolutionNote: string,
+  ) => Promise<void>;
+  adminRemoveRivalry: (pairId: string, reason: string) => Promise<void>;
 }
 
 const ArenaContext = createContext<ArenaContextValue | null>(null);
@@ -492,6 +573,17 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [myMissionClaims, setMyMissionClaims] = useState<MissionClaim[]>([]);
   const [allMissionProgress, setAllMissionProgress] = useState<MissionProgress[]>([]);
   const [allMissionClaims, setAllMissionClaims] = useState<MissionClaim[]>([]);
+
+  // DeeNex Rival System State
+  const [myRivalRoster, setMyRivalRoster] = useState<RivalRoster | null>(null);
+  const [myRivalRequests, setMyRivalRequests] = useState<RivalRequest[]>([]);
+  const [allActiveRivalries, setAllActiveRivalries] = useState<RivalRelationship[]>([]);
+  const [allVerifiedRivalMatchRecords, setAllVerifiedRivalMatchRecords] = useState<RivalMatchRecord[]>([]);
+  const [myRivalBlocks, setMyRivalBlocks] = useState<RivalBlockRecord[]>([]);
+  const [myRivalReports, setMyRivalReports] = useState<RivalReport[]>([]);
+  const [rivalPlayerDirCache, setRivalPlayerDirCache] = useState<Record<string, PlayerDirectoryEntry>>({});
+  const [allAdminRivalries, setAllAdminRivalries] = useState<RivalRelationship[]>([]);
+  const [allAdminRivalReports, setAllAdminRivalReports] = useState<RivalReport[]>([]);
 
   const [toast, setToast] = useState<{ id: number; type: 'success' | 'error' | 'info'; message: string } | null>(
     null,
@@ -852,14 +944,23 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         40,
       ) || defaultUsername;
 
+      const activePlayerCode = getDeeNexPlayerCode(firebaseUser.uid);
+
       if (!dirSnap.exists()) {
         batch.set(dirRef, {
           uid: firebaseUser.uid,
+          playerCode: activePlayerCode,
           username: activeUsername,
           ign: clampStr(resolvedProfile.ign || '', 40),
           displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
           photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
           isBanned: Boolean(resolvedProfile.isBanned),
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      } else if (!dirSnap.data()?.playerCode) {
+        batch.update(dirRef, {
+          playerCode: activePlayerCode,
           updatedAt: serverTimestamp(),
         });
         hasWrites = true;
@@ -886,12 +987,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         await batch.commit();
       }
 
-      // Register normalized lookup handle(s) outside critical batch if unclaimed
+      // Register normalized lookup handle(s) & DeeNex Player ID outside critical batch if unclaimed
       const handles = Array.from(
         new Set(
           [
             normalizeHandleKey(activeUsername),
             normalizeHandleKey(resolvedProfile.ign || ''),
+            activePlayerCode.toLowerCase(),
           ].filter((h) => h.length >= 2),
         ),
       );
@@ -990,6 +1092,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMyMissionClaims([]);
         setAllMissionProgress([]);
         setAllMissionClaims([]);
+        setMyRivalRoster(null);
+        setMyRivalRequests([]);
+        setMyRivalBlocks([]);
+        setMyRivalReports([]);
+        setAllAdminRivalries([]);
+        setAllAdminRivalReports([]);
         triggeredRemindersRef.current.clear();
         knownIdempotencyKeysRef.current.clear();
       }
@@ -1150,6 +1258,24 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubActiveRivalries = onSnapshot(
+      query(collection(db, 'rivalries'), where('status', '==', 'Active'), limit(200)),
+      (snap) => {
+        setAllActiveRivalries(snap.docs.map((d) => ({ ...(d.data() as RivalRelationship), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubVerifiedRivalMatches = onSnapshot(
+      query(collection(db, 'rival_match_records'), where('status', '==', 'Verified'), limit(250)),
+      (snap) => {
+        setAllVerifiedRivalMatchRecords(
+          snap.docs.map((d) => ({ ...(d.data() as RivalMatchRecord), id: d.id })),
+        );
+      },
+      () => {},
+    );
+
     return () => {
       window.clearTimeout(loadingSafetyTimer);
       unsubT();
@@ -1161,6 +1287,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubSnapshots();
       unsubReferralCfg();
       unsubMissions();
+      unsubActiveRivalries();
+      unsubVerifiedRivalMatches();
     };
   }, [dispatchBrowserNotification, showToast]);
 
@@ -1349,6 +1477,42 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubMyRivalRoster = onSnapshot(
+      doc(db, 'rival_rosters', user.uid),
+      (snap) => {
+        setMyRivalRoster(snap.exists() ? ({ ...(snap.data() as RivalRoster), uid: snap.id }) : null);
+      },
+      () => {},
+    );
+
+    const unsubMyRivalRequests = onSnapshot(
+      query(collection(db, 'rival_requests'), where('participants', 'array-contains', user.uid), limit(100)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as RivalRequest), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.updatedAt) - getTsMillis(a.updatedAt));
+        setMyRivalRequests(rows);
+      },
+      () => {},
+    );
+
+    const unsubMyRivalBlocks = onSnapshot(
+      query(collection(db, 'rival_blocks'), where('blockerUid', '==', user.uid), limit(100)),
+      (snap) => {
+        setMyRivalBlocks(snap.docs.map((d) => ({ ...(d.data() as RivalBlockRecord), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubMyRivalReports = onSnapshot(
+      query(collection(db, 'rival_reports'), where('reporterUid', '==', user.uid), limit(100)),
+      (snap) => {
+        const rows = snap.docs.map((d) => ({ ...(d.data() as RivalReport), id: d.id }));
+        rows.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setMyRivalReports(rows);
+      },
+      () => {},
+    );
+
     return () => {
       unsubProf();
       unsubWallet();
@@ -1368,6 +1532,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubMyRefTx();
       unsubMyMissionProgress();
       unsubMyMissionClaims();
+      unsubMyRivalRoster();
+      unsubMyRivalRequests();
+      unsubMyRivalBlocks();
+      unsubMyRivalReports();
     };
   }, [authReady, user]);
 
@@ -1614,6 +1782,22 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       () => {},
     );
 
+    const unsubAdminRivalries = onSnapshot(
+      query(collection(db, 'rivalries'), orderBy('createdAt', 'desc'), limit(200)),
+      (snap) => {
+        setAllAdminRivalries(snap.docs.map((d) => ({ ...(d.data() as RivalRelationship), id: d.id })));
+      },
+      () => {},
+    );
+
+    const unsubAdminRivalReports = onSnapshot(
+      query(collection(db, 'rival_reports'), orderBy('createdAt', 'desc'), limit(200)),
+      (snap) => {
+        setAllAdminRivalReports(snap.docs.map((d) => ({ ...(d.data() as RivalReport), id: d.id })));
+      },
+      () => {},
+    );
+
     return () => {
       unsubAllReg();
       unsubAllUsers();
@@ -1632,6 +1816,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unsubAllRefTx();
       unsubAllMissionProgress();
       unsubAllMissionClaims();
+      unsubAdminRivalries();
+      unsubAdminRivalReports();
     };
   }, [authReady, user, isAdmin]);
 
@@ -3429,6 +3615,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
       batch.set(doc(db, 'player_directory', user.uid), {
         uid: user.uid,
+        playerCode: getDeeNexPlayerCode(user.uid),
         username: cleanUsername,
         ign: cleanIgn,
         displayName: cleanName,
@@ -3453,7 +3640,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         await batch.commit();
 
         const handles = Array.from(
-          new Set([normalizeHandleKey(cleanUsername), normalizeHandleKey(cleanIgn)].filter((h) => h.length >= 2)),
+          new Set(
+            [
+              normalizeHandleKey(cleanUsername),
+              normalizeHandleKey(cleanIgn),
+              getDeeNexPlayerCode(user.uid).toLowerCase(),
+            ].filter((h) => h.length >= 2),
+          ),
         );
         for (const handleKey of handles) {
           try {
@@ -4430,6 +4623,17 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       try {
         let processedCount = 0;
+        const verifiedParticipantDeltas: Array<{
+          userId: string;
+          drBefore: number;
+          drAfter: number;
+          tierBefore: RankTier;
+          divisionBefore: RankDivision;
+          tierAfter: RankTier;
+          divisionAfter: RankDivision;
+          userName: string;
+        }> = [];
+        let verifiedMatchDoc: MatchResultVerification | null = null;
 
         await runTransaction(db, async (tx) => {
           const verifSnap = await tx.get(verifRef);
@@ -4676,6 +4880,16 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               isMvp: isMvpFlag,
               drDelta: delta,
             });
+            verifiedParticipantDeltas.push({
+              userId: rec.p.userId,
+              drBefore,
+              drAfter,
+              tierBefore: existingRank.tier,
+              divisionBefore: existingRank.division,
+              tierAfter: resolved.tier,
+              divisionAfter: resolved.division,
+              userName: clampStr(rec.p.ign || existingRank.ign || existingRank.displayName, 80) || 'Player',
+            });
             processedCount += 1;
           }
 
@@ -4683,7 +4897,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             throw new Error('Duplicate processing blocked: all participants already received verified DR for this tournament.');
           }
 
-          tx.set(verifRef, {
+          verifiedMatchDoc = {
             id: payload.tournament.id,
             tournamentId: payload.tournament.id,
             tournamentTitle: clampStr(payload.tournament.title, 120),
@@ -4695,6 +4909,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             participants: computedParticipants,
             processedBy: user.uid,
             processedAtMs: nowMs,
+          };
+
+          tx.set(verifRef, {
+            ...verifiedMatchDoc,
             createdAt: currentVerif?.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -4720,6 +4938,118 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
         });
 
+        // Synchronize verified Head-to-Head Rival Records & Rival Overtake / Rank-Up notifications
+        if (verifiedMatchDoc && verifiedParticipantDeltas.length > 0) {
+          const deltaMap = new Map(verifiedParticipantDeltas.map((d) => [d.userId, d]));
+          const activeList = allActiveRivalries.length > 0 ? allActiveRivalries : allAdminRivalries;
+
+          for (const rivalry of activeList) {
+            if (rivalry.status !== 'Active') continue;
+            const partA = deltaMap.get(rivalry.userA);
+            const partB = deltaMap.get(rivalry.userB);
+
+            // 1. Head-to-Head verified tournament outcome if both rivals participated
+            if (partA && partB) {
+              try {
+                const h2h = evaluateHeadToHeadFromMatch({
+                  verification: verifiedMatchDoc,
+                  userA: rivalry.userA,
+                  userB: rivalry.userB,
+                  userAName: rivalry.userAName,
+                  userBName: rivalry.userBName,
+                });
+                if (h2h) {
+                  const recRef = doc(db, 'rival_match_records', h2h.id);
+                  const rivalryRef = doc(db, 'rivalries', rivalry.id);
+                  let recordedNew = false;
+                  await runTransaction(db, async (tx) => {
+                    const [recSnap, rivSnap] = await Promise.all([tx.get(recRef), tx.get(rivalryRef)]);
+                    if (recSnap.exists() || !rivSnap.exists()) return;
+                    const curr = rivSnap.data() as RivalRelationship;
+                    tx.set(recRef, {
+                      ...h2h,
+                      createdAt: serverTimestamp(),
+                    });
+                    tx.update(rivalryRef, {
+                      winsA: curr.winsA + (h2h.outcome === 'A_WIN' ? 1 : 0),
+                      winsB: curr.winsB + (h2h.outcome === 'B_WIN' ? 1 : 0),
+                      draws: curr.draws + (h2h.outcome === 'DRAW' ? 1 : 0),
+                      totalMatches: curr.totalMatches + 1,
+                      lastMatchAtMs: h2h.processedAtMs,
+                      updatedAt: serverTimestamp(),
+                    });
+                    recordedNew = true;
+                  });
+                  if (recordedNew) {
+                    const summaryMsg =
+                      h2h.outcome === 'DRAW'
+                        ? `${payload.tournament.title}: Head-to-Head match between ${h2h.userAName} and ${h2h.userBName} ended in a verified Draw.`
+                        : `${payload.tournament.title}: ${h2h.winnerUid === rivalry.userA ? h2h.userAName : h2h.userBName} won the verified Head-to-Head clash!`;
+                    await Promise.all([
+                      pushUserNotification({
+                        targetUserId: rivalry.userA,
+                        category: 'rival_h2h_result',
+                        title: 'Verified Rival H2H Result',
+                        message: summaryMsg,
+                        referenceId: h2h.id,
+                      }),
+                      pushUserNotification({
+                        targetUserId: rivalry.userB,
+                        category: 'rival_h2h_result',
+                        title: 'Verified Rival H2H Result',
+                        message: summaryMsg,
+                        referenceId: h2h.id,
+                      }),
+                    ]);
+                  }
+                }
+              } catch {
+                // Non-fatal H2H sync error
+              }
+            }
+
+            // 2. Rival Rank-Up & DR Overtake notifications
+            const checkSide = async (actorUid: string, rivalUid: string) => {
+              const actorDelta = deltaMap.get(actorUid);
+              if (!actorDelta) return;
+              const rivalDelta = deltaMap.get(rivalUid);
+              const rivalCurrentRp = rankProfiles.find((rp) => rp.uid === rivalUid);
+              const rivalFinalDr = rivalDelta ? rivalDelta.drAfter : (rivalCurrentRp?.dr ?? null);
+
+              if (
+                compareRanks(
+                  { tier: actorDelta.tierAfter, division: actorDelta.divisionAfter },
+                  { tier: actorDelta.tierBefore, division: actorDelta.divisionBefore },
+                ) > 0
+              ) {
+                await pushUserNotification({
+                  targetUserId: rivalUid,
+                  category: 'rival_rank_up',
+                  title: `Rival Promoted: ${actorDelta.userName}`,
+                  message: `Your rival ${actorDelta.userName} climbed to ${formatRankName(actorDelta.tierAfter, actorDelta.divisionAfter)} (${actorDelta.drAfter.toLocaleString()} DR)!`,
+                  referenceId: rivalry.id,
+                });
+              }
+
+              if (
+                rivalFinalDr !== null &&
+                actorDelta.drBefore <= rivalFinalDr &&
+                actorDelta.drAfter > rivalFinalDr
+              ) {
+                await pushUserNotification({
+                  targetUserId: rivalUid,
+                  category: 'rival_overtake',
+                  title: `Rival DR Overtake: ${actorDelta.userName}`,
+                  message: `${actorDelta.userName} overtook your DeeNex Rating (${actorDelta.drAfter.toLocaleString()} DR vs ${rivalFinalDr.toLocaleString()} DR) in ${payload.tournament.title}.`,
+                  referenceId: rivalry.id,
+                });
+              }
+            };
+            await checkSide(rivalry.userA, rivalry.userB);
+            await checkSide(rivalry.userB, rivalry.userA);
+          }
+        }
+
         showToast(
           `Verified DeeNex Rating updated for ${processedCount} participant${processedCount > 1 ? 's' : ''}.`,
           'success',
@@ -4732,7 +5062,18 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         handleFirestoreError(err, OperationType.WRITE, `match_verifications/${payload.tournament.id}`);
       }
     },
-    [user, isAdmin, activeSeason, userProfile, rankProfiles, rankConfig, showToast],
+    [
+      user,
+      isAdmin,
+      activeSeason,
+      userProfile,
+      rankProfiles,
+      rankConfig,
+      allActiveRivalries,
+      allAdminRivalries,
+      pushUserNotification,
+      showToast,
+    ],
   );
 
   const updateMatchVerificationStatus = useCallback(
@@ -5890,6 +6231,902 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [user, isAdmin, showToast]);
 
+  // =========================================================================
+  // DEENEX RIVAL SYSTEM DERIVED STATE & ATOMIC OPERATIONS
+  // =========================================================================
+  const myRivalries = useMemo(() => {
+    if (!user) return [];
+    return allActiveRivalries.filter((r) => r.participants.includes(user.uid));
+  }, [allActiveRivalries, user]);
+
+  const myRivalMatchRecords = useMemo(() => {
+    if (!user) return [];
+    return allVerifiedRivalMatchRecords
+      .filter((m) => m.participants.includes(user.uid))
+      .sort((a, b) => (b.processedAtMs || 0) - (a.processedAtMs || 0));
+  }, [allVerifiedRivalMatchRecords, user]);
+
+  // Hydrate public player_directory metadata for counterparts in requests, active rivalries & H2H records
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const neededUids = new Set<string>();
+    for (const req of myRivalRequests) {
+      if (req.senderUid !== user.uid) neededUids.add(req.senderUid);
+      if (req.receiverUid !== user.uid) neededUids.add(req.receiverUid);
+    }
+    for (const riv of myRivalries) {
+      const other = riv.userA === user.uid ? riv.userB : riv.userA;
+      neededUids.add(other);
+    }
+    const missing = Array.from(neededUids).filter((uid) => !rivalPlayerDirCache[uid]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    void (async () => {
+      const updates: Record<string, PlayerDirectoryEntry> = {};
+      await Promise.all(
+        missing.slice(0, 20).map(async (uid) => {
+          try {
+            const snap = await getDoc(doc(db, 'player_directory', uid));
+            if (snap.exists()) {
+              updates[uid] = snap.data() as PlayerDirectoryEntry;
+            }
+          } catch {
+            // Non-fatal
+          }
+        }),
+      );
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setRivalPlayerDirCache((prev) => ({ ...prev, ...updates }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, myRivalRequests, myRivalries, rivalPlayerDirCache]);
+
+  const fetchPublicRivalTarget = useCallback(
+    async (targetUid: string) => {
+      const cleanUid = (targetUid || '').trim();
+      if (!cleanUid) {
+        return {
+          directory: null,
+          rankProfile: null,
+          activeRivalCount: 0,
+          blockedBySelf: false,
+          blockedByTarget: false,
+        };
+      }
+      const [dirSnap, rankSnap, rosterSnap, blockSelfSnap, blockTargetSnap] = await Promise.all([
+        getDoc(doc(db, 'player_directory', cleanUid)).catch(() => null),
+        getDoc(doc(db, 'rank_profiles', cleanUid)).catch(() => null),
+        getDoc(doc(db, 'rival_rosters', cleanUid)).catch(() => null),
+        user
+          ? getDoc(doc(db, 'rival_blocks', getRivalBlockId(user.uid, cleanUid))).catch(() => null)
+          : Promise.resolve(null),
+        user
+          ? getDoc(doc(db, 'rival_blocks', getRivalBlockId(cleanUid, user.uid))).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const dirEntry = dirSnap && dirSnap.exists() ? (dirSnap.data() as PlayerDirectoryEntry) : null;
+      if (dirEntry) {
+        setRivalPlayerDirCache((prev) => ({ ...prev, [cleanUid]: dirEntry }));
+      }
+      const rpFromSnap = rankSnap && rankSnap.exists() ? (rankSnap.data() as RankProfile) : null;
+      const rankProfile =
+        rankProfiles.find((rp) => rp.uid === cleanUid) || rpFromSnap || null;
+      const activeRivalCount =
+        rosterSnap && rosterSnap.exists() ? Number((rosterSnap.data() as RivalRoster).activeCount || 0) : 0;
+
+      return {
+        directory: dirEntry,
+        rankProfile,
+        activeRivalCount,
+        blockedBySelf: Boolean(blockSelfSnap && blockSelfSnap.exists()),
+        blockedByTarget: Boolean(blockTargetSnap && blockTargetSnap.exists()),
+      };
+    },
+    [user, rankProfiles],
+  );
+
+  const searchPlayersForRival = useCallback(
+    async (queryText: string) => {
+      const raw = (queryText || '').trim();
+      if (!raw) return [];
+      const candidateUids = new Set<string>();
+
+      // 1. Normalized handle or DeeNex Player ID lookup in /usernames/{handleKey}
+      const normalized = normalizeHandleKey(raw);
+      const lowerRaw = raw.replace(/^@+/, '').toLowerCase();
+      const lookupKeys = Array.from(new Set([normalized, lowerRaw].filter((k) => k.length >= 2)));
+      for (const k of lookupKeys) {
+        try {
+          const hSnap = await getDoc(doc(db, 'usernames', k));
+          if (hSnap.exists()) {
+            const uid = String(hSnap.data()?.uid || '');
+            if (uid) candidateUids.add(uid);
+          }
+        } catch {
+          // Continue
+        }
+      }
+
+      // 2. Exact UID lookup if query matches ID format
+      if (/^[a-zA-Z0-9_-]{3,128}$/.test(raw)) {
+        try {
+          const dirSnap = await getDoc(doc(db, 'player_directory', raw));
+          if (dirSnap.exists()) {
+            candidateUids.add(raw);
+          }
+        } catch {
+          // Continue
+        }
+      }
+
+      // 3. In-memory match over public rank_profiles (username, IGN, displayName, DeeNex Player ID prefix)
+      for (const rp of rankProfiles) {
+        if (rp.isBanned) continue;
+        if (
+          matchPlayerSearchQuery(raw, {
+            uid: rp.uid,
+            username: rp.username,
+            ign: rp.ign,
+            displayName: rp.displayName,
+            playerCode: getDeeNexPlayerCode(rp.uid),
+          })
+        ) {
+          candidateUids.add(rp.uid);
+        }
+      }
+
+      // Remove self from candidates
+      if (user) {
+        candidateUids.delete(user.uid);
+      }
+
+      const targetList = Array.from(candidateUids).slice(0, 12);
+      const hydrated = await Promise.all(
+        targetList.map(async (uid) => {
+          const info = await fetchPublicRivalTarget(uid);
+          const dir = info.directory;
+          const rp = info.rankProfile;
+          if (!dir && !rp) return null;
+          if (dir?.isBanned || rp?.isBanned) return null;
+          return {
+            uid,
+            playerCode: dir?.playerCode || getDeeNexPlayerCode(uid),
+            displayName: dir?.displayName || rp?.displayName || 'Arena Player',
+            ign: dir?.ign || rp?.ign || '',
+            username: dir?.username || rp?.username || '',
+            photoURL: dir?.photoURL || rp?.photoURL || ASSETS.defaultAvatar,
+            isBanned: Boolean(dir?.isBanned || rp?.isBanned),
+            rankProfile: rp,
+            activeRivalCount: info.activeRivalCount,
+            blockedBySelf: info.blockedBySelf,
+            blockedByTarget: info.blockedByTarget,
+          };
+        }),
+      );
+
+      return hydrated.filter((item): item is NonNullable<typeof item> => item !== null);
+    },
+    [user, rankProfiles, fetchPublicRivalTarget],
+  );
+
+  const sendRivalRequest = useCallback(
+    async (targetUid: string) => {
+      if (!user || !user.emailVerified) {
+        throw new Error('Verified Google sign-in is required to send rival requests.');
+      }
+      const cleanTargetUid = (targetUid || '').trim();
+      const { userA, userB, pairId } = getSortedRivalPair(user.uid, cleanTargetUid);
+      if (!pairId) throw new Error('Invalid player selection.');
+
+      const senderDirRef = doc(db, 'player_directory', user.uid);
+      const receiverDirRef = doc(db, 'player_directory', cleanTargetUid);
+      const senderRosterRef = doc(db, 'rival_rosters', user.uid);
+      const receiverRosterRef = doc(db, 'rival_rosters', cleanTargetUid);
+      const rivalryRef = doc(db, 'rivalries', pairId);
+      const reqRef = doc(db, 'rival_requests', pairId);
+      const blockSelfRef = doc(db, 'rival_blocks', getRivalBlockId(user.uid, cleanTargetUid));
+      const blockTargetRef = doc(db, 'rival_blocks', getRivalBlockId(cleanTargetUid, user.uid));
+
+      try {
+        let resolvedReceiverName = 'Player';
+
+        await runTransaction(db, async (tx) => {
+          const [
+            senderDirSnap,
+            receiverDirSnap,
+            senderRosterSnap,
+            receiverRosterSnap,
+            rivalrySnap,
+            reqSnap,
+            blockSelfSnap,
+            blockTargetSnap,
+          ] = await Promise.all([
+            tx.get(senderDirRef),
+            tx.get(receiverDirRef),
+            tx.get(senderRosterRef),
+            tx.get(receiverRosterRef),
+            tx.get(rivalryRef),
+            tx.get(reqRef),
+            tx.get(blockSelfRef),
+            tx.get(blockTargetRef),
+          ]);
+
+          const sDir = senderDirSnap.exists() ? (senderDirSnap.data() as PlayerDirectoryEntry) : null;
+          const rDir = receiverDirSnap.exists() ? (receiverDirSnap.data() as PlayerDirectoryEntry) : null;
+          const sRoster = senderRosterSnap.exists() ? (senderRosterSnap.data() as RivalRoster) : null;
+          const rRoster = receiverRosterSnap.exists() ? (receiverRosterSnap.data() as RivalRoster) : null;
+          const existingReq = reqSnap.exists() ? (reqSnap.data() as RivalRequest) : null;
+
+          const decision = validateSendRivalRequest({
+            senderUid: user.uid,
+            receiverUid: cleanTargetUid,
+            senderEmailVerified: Boolean(user.emailVerified),
+            senderBanned: Boolean(userProfile?.isBanned || sDir?.isBanned),
+            receiverExists: Boolean(rDir),
+            receiverBanned: Boolean(rDir?.isBanned),
+            senderActiveRivalCount: sRoster ? sRoster.activeCount : 0,
+            receiverActiveRivalCount: rRoster ? rRoster.activeCount : 0,
+            existingRivalryActive: rivalrySnap.exists(),
+            existingRequestStatus: existingReq?.status || null,
+            blockedBySender: blockSelfSnap.exists(),
+            blockedByReceiver: blockTargetSnap.exists(),
+          });
+          if (!decision.ok) {
+            throw new Error(decision.reason || 'Unable to send rival request.');
+          }
+
+          const senderName =
+            clampStr(sDir?.ign || sDir?.displayName || currentUserDisplayName, 80) || 'Player';
+          const senderUsername = clampStr(sDir?.username || userProfile?.username || '', 40);
+          const senderPhoto = clampStr(sDir?.photoURL || userProfile?.photoURL || ASSETS.defaultAvatar, 500);
+          resolvedReceiverName =
+            clampStr(rDir?.ign || rDir?.displayName || 'Player', 80) || 'Player';
+          const receiverUsername = clampStr(rDir?.username || '', 40);
+          const receiverPhoto = clampStr(rDir?.photoURL || ASSETS.defaultAvatar, 500);
+
+          if (!reqSnap.exists()) {
+            tx.set(reqRef, {
+              id: pairId,
+              senderUid: user.uid,
+              receiverUid: cleanTargetUid,
+              participants: [userA, userB],
+              senderName,
+              senderUsername,
+              senderPhoto,
+              receiverName: resolvedReceiverName,
+              receiverUsername,
+              receiverPhoto,
+              status: 'Pending',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(reqRef, {
+              senderUid: user.uid,
+              receiverUid: cleanTargetUid,
+              senderName,
+              senderUsername,
+              senderPhoto,
+              receiverName: resolvedReceiverName,
+              receiverUsername,
+              receiverPhoto,
+              status: 'Pending',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const notifId = generateTxGroupId('RNTF');
+          tx.set(doc(db, 'users', cleanTargetUid, 'notifications', notifId), {
+            id: notifId,
+            userId: cleanTargetUid,
+            category: 'rival_request',
+            title: 'New Rival Request',
+            message: `${senderName} challenged you to become DeeNex Rivals!`,
+            referenceId: pairId,
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        showToast(`Rival request sent to ${resolvedReceiverName}.`, 'success');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `rival_requests/${pairId}`);
+      }
+    },
+    [user, userProfile, currentUserDisplayName, showToast],
+  );
+
+  const acceptRivalRequest = useCallback(
+    async (requestId: string) => {
+      if (!user || !user.emailVerified) throw new Error('Verified sign-in required.');
+      const reqRef = doc(db, 'rival_requests', requestId);
+      const rivalryRef = doc(db, 'rivalries', requestId);
+
+      try {
+        let senderDisplayName = 'Rival';
+
+        await runTransaction(db, async (tx) => {
+          const reqSnap = await tx.get(reqRef);
+          const existingReq = reqSnap.exists() ? ({ ...(reqSnap.data() as RivalRequest), id: reqSnap.id }) : null;
+          if (!existingReq) throw new Error('Rival request not found.');
+
+          const { userA, userB } = getSortedRivalPair(existingReq.senderUid, existingReq.receiverUid);
+          const rosterARef = doc(db, 'rival_rosters', userA);
+          const rosterBRef = doc(db, 'rival_rosters', userB);
+          const senderDirRef = doc(db, 'player_directory', existingReq.senderUid);
+          const receiverDirRef = doc(db, 'player_directory', existingReq.receiverUid);
+          const blockABRef = doc(db, 'rival_blocks', getRivalBlockId(userA, userB));
+          const blockBARef = doc(db, 'rival_blocks', getRivalBlockId(userB, userA));
+
+          const [rivalrySnap, rosterASnap, rosterBSnap, senderDirSnap, receiverDirSnap, blockABSnap, blockBASnap] =
+            await Promise.all([
+              tx.get(rivalryRef),
+              tx.get(rosterARef),
+              tx.get(rosterBRef),
+              tx.get(senderDirRef),
+              tx.get(receiverDirRef),
+              tx.get(blockABRef),
+              tx.get(blockBARef),
+            ]);
+
+          const rosterA = rosterASnap.exists() ? (rosterASnap.data() as RivalRoster) : null;
+          const rosterB = rosterBSnap.exists() ? (rosterBSnap.data() as RivalRoster) : null;
+          const sDir = senderDirSnap.exists() ? (senderDirSnap.data() as PlayerDirectoryEntry) : null;
+          const rDir = receiverDirSnap.exists() ? (receiverDirSnap.data() as PlayerDirectoryEntry) : null;
+
+          const actorCount = existingReq.receiverUid === userA ? (rosterA?.activeCount || 0) : (rosterB?.activeCount || 0);
+          const senderCount = existingReq.senderUid === userA ? (rosterA?.activeCount || 0) : (rosterB?.activeCount || 0);
+
+          const decision = validateAcceptRivalRequest({
+            actorUid: user.uid,
+            request: existingReq,
+            actorBanned: Boolean(userProfile?.isBanned || rDir?.isBanned),
+            senderBanned: Boolean(sDir?.isBanned),
+            actorActiveRivalCount: actorCount,
+            senderActiveRivalCount: senderCount,
+            existingRivalryActive: rivalrySnap.exists(),
+            blockedEitherWay: blockABSnap.exists() || blockBASnap.exists(),
+          });
+          if (!decision.ok) {
+            throw new Error(decision.reason || 'Unable to accept rival request.');
+          }
+
+          const existingListA = rosterA?.activeRivalUids || [];
+          const existingListB = rosterB?.activeRivalUids || [];
+          const nextListA = existingListA.includes(userB) ? existingListA : [...existingListA, userB];
+          const nextListB = existingListB.includes(userA) ? existingListB : [...existingListB, userA];
+
+          if (nextListA.length > 3 || nextListB.length > 3) {
+            throw new Error('Maximum of 3 active rivals per player cannot be exceeded.');
+          }
+
+          const nameForA =
+            userA === existingReq.senderUid
+              ? clampStr(sDir?.ign || sDir?.displayName || existingReq.senderName, 80) || 'Player'
+              : clampStr(rDir?.ign || rDir?.displayName || existingReq.receiverName, 80) || 'Player';
+          const nameForB =
+            userB === existingReq.senderUid
+              ? clampStr(sDir?.ign || sDir?.displayName || existingReq.senderName, 80) || 'Player'
+              : clampStr(rDir?.ign || rDir?.displayName || existingReq.receiverName, 80) || 'Player';
+          senderDisplayName = existingReq.senderName || nameForA;
+          const receiverDisplayName =
+            clampStr(rDir?.ign || rDir?.displayName || currentUserDisplayName, 80) || 'Player';
+
+          if (!rosterASnap.exists()) {
+            tx.set(rosterARef, {
+              uid: userA,
+              activeRivalUids: nextListA,
+              activeCount: nextListA.length,
+              lastAction: 'accept',
+              lastPairId: requestId,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(rosterARef, {
+              activeRivalUids: nextListA,
+              activeCount: nextListA.length,
+              lastAction: 'accept',
+              lastPairId: requestId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (!rosterBSnap.exists()) {
+            tx.set(rosterBRef, {
+              uid: userB,
+              activeRivalUids: nextListB,
+              activeCount: nextListB.length,
+              lastAction: 'accept',
+              lastPairId: requestId,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(rosterBRef, {
+              activeRivalUids: nextListB,
+              activeCount: nextListB.length,
+              lastAction: 'accept',
+              lastPairId: requestId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          tx.set(rivalryRef, {
+            id: requestId,
+            userA,
+            userB,
+            participants: [userA, userB],
+            userAName: nameForA,
+            userBName: nameForB,
+            winsA: 0,
+            winsB: 0,
+            draws: 0,
+            totalMatches: 0,
+            lastMatchAtMs: 0,
+            status: 'Active',
+            createdByRequestId: requestId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.update(reqRef, {
+            status: 'Accepted',
+            updatedAt: serverTimestamp(),
+          });
+
+          const notifId = generateTxGroupId('RNTF');
+          tx.set(doc(db, 'users', existingReq.senderUid, 'notifications', notifId), {
+            id: notifId,
+            userId: existingReq.senderUid,
+            category: 'rival_accepted',
+            title: 'Rival Request Accepted',
+            message: `${receiverDisplayName} accepted your DeeNex Rivalry! Head-to-Head tracking is now live.`,
+            referenceId: requestId,
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        showToast(`Rivalry with ${senderDisplayName} is now Active!`, 'success');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `rivalries/${requestId}`);
+      }
+    },
+    [user, userProfile, currentUserDisplayName, showToast],
+  );
+
+  const rejectRivalRequest = useCallback(
+    async (requestId: string) => {
+      if (!user) throw new Error('Sign in required.');
+      const targetReq = myRivalRequests.find((r) => r.id === requestId) || null;
+      const check = validateRejectOrCancelRivalRequest({
+        actorUid: user.uid,
+        request: targetReq,
+        action: 'reject',
+      });
+      if (!check.ok) throw new Error(check.reason || 'Unable to reject request.');
+
+      try {
+        await updateDoc(doc(db, 'rival_requests', requestId), {
+          status: 'Rejected',
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Rival request declined.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `rival_requests/${requestId}`);
+      }
+    },
+    [user, myRivalRequests, showToast],
+  );
+
+  const cancelRivalRequest = useCallback(
+    async (requestId: string) => {
+      if (!user) throw new Error('Sign in required.');
+      const targetReq = myRivalRequests.find((r) => r.id === requestId) || null;
+      const check = validateRejectOrCancelRivalRequest({
+        actorUid: user.uid,
+        request: targetReq,
+        action: 'cancel',
+      });
+      if (!check.ok) throw new Error(check.reason || 'Unable to cancel request.');
+
+      try {
+        await updateDoc(doc(db, 'rival_requests', requestId), {
+          status: 'Cancelled',
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Pending rival request cancelled.', 'info');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `rival_requests/${requestId}`);
+      }
+    },
+    [user, myRivalRequests, showToast],
+  );
+
+  const removeRivalry = useCallback(
+    async (pairId: string) => {
+      if (!user) throw new Error('Sign in required.');
+      const rivalryRef = doc(db, 'rivalries', pairId);
+      const reqRef = doc(db, 'rival_requests', pairId);
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const [rivSnap, reqSnap] = await Promise.all([tx.get(rivalryRef), tx.get(reqRef)]);
+          const riv = rivSnap.exists() ? ({ ...(rivSnap.data() as RivalRelationship), id: rivSnap.id }) : null;
+          const check = validateRemoveRivalry({ actorUid: user.uid, rivalry: riv });
+          if (!check.ok || !riv) {
+            throw new Error(check.reason || 'Rivalry not found.');
+          }
+
+          const rosterARef = doc(db, 'rival_rosters', riv.userA);
+          const rosterBRef = doc(db, 'rival_rosters', riv.userB);
+          const [rosterASnap, rosterBSnap] = await Promise.all([
+            tx.get(rosterARef),
+            tx.get(rosterBRef),
+          ]);
+
+          if (rosterASnap.exists()) {
+            const listA = ((rosterASnap.data() as RivalRoster).activeRivalUids || []).filter(
+              (id) => id !== riv.userB,
+            );
+            tx.update(rosterARef, {
+              activeRivalUids: listA,
+              activeCount: listA.length,
+              lastAction: 'remove',
+              lastPairId: pairId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (rosterBSnap.exists()) {
+            const listB = ((rosterBSnap.data() as RivalRoster).activeRivalUids || []).filter(
+              (id) => id !== riv.userA,
+            );
+            tx.update(rosterBRef, {
+              activeRivalUids: listB,
+              activeCount: listB.length,
+              lastAction: 'remove',
+              lastPairId: pairId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (reqSnap.exists() && (reqSnap.data() as RivalRequest).status === 'Accepted') {
+            tx.update(reqRef, {
+              status: 'Removed',
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          tx.delete(rivalryRef);
+        });
+
+        showToast('Rival removed from your active roster.', 'info');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.DELETE, `rivalries/${pairId}`);
+      }
+    },
+    [user, showToast],
+  );
+
+  const blockPlayerForRival = useCallback(
+    async (targetUid: string, targetName: string, reason = '') => {
+      if (!user) throw new Error('Sign in required.');
+      const cleanTarget = (targetUid || '').trim();
+      if (!cleanTarget || cleanTarget === user.uid) {
+        throw new Error('Invalid player selection.');
+      }
+
+      const blockId = getRivalBlockId(user.uid, cleanTarget);
+      const { userA, userB, pairId } = getSortedRivalPair(user.uid, cleanTarget);
+      const blockRef = doc(db, 'rival_blocks', blockId);
+      const rivalryRef = doc(db, 'rivalries', pairId);
+      const reqRef = doc(db, 'rival_requests', pairId);
+      const rosterARef = doc(db, 'rival_rosters', userA);
+      const rosterBRef = doc(db, 'rival_rosters', userB);
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const [blockSnap, rivSnap, reqSnap, rosterASnap, rosterBSnap] = await Promise.all([
+            tx.get(blockRef),
+            tx.get(rivalryRef),
+            tx.get(reqRef),
+            tx.get(rosterARef),
+            tx.get(rosterBRef),
+          ]);
+
+          if (!blockSnap.exists()) {
+            tx.set(blockRef, {
+              id: blockId,
+              blockerUid: user.uid,
+              blockedUid: cleanTarget,
+              blockedName: clampStr(targetName || 'Player', 80) || 'Player',
+              reason: clampStr(reason || '', 200),
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          if (rivSnap.exists()) {
+            if (rosterASnap.exists()) {
+              const listA = ((rosterASnap.data() as RivalRoster).activeRivalUids || []).filter(
+                (id) => id !== userB,
+              );
+              tx.update(rosterARef, {
+                activeRivalUids: listA,
+                activeCount: listA.length,
+                lastAction: 'remove',
+                lastPairId: pairId,
+                updatedAt: serverTimestamp(),
+              });
+            }
+            if (rosterBSnap.exists()) {
+              const listB = ((rosterBSnap.data() as RivalRoster).activeRivalUids || []).filter(
+                (id) => id !== userA,
+              );
+              tx.update(rosterBRef, {
+                activeRivalUids: listB,
+                activeCount: listB.length,
+                lastAction: 'remove',
+                lastPairId: pairId,
+                updatedAt: serverTimestamp(),
+              });
+            }
+            tx.delete(rivalryRef);
+            if (reqSnap.exists() && (reqSnap.data() as RivalRequest).status === 'Accepted') {
+              tx.update(reqRef, {
+                status: 'Removed',
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } else if (reqSnap.exists()) {
+            const reqData = reqSnap.data() as RivalRequest;
+            if (reqData.status === 'Pending') {
+              tx.update(reqRef, {
+                status: reqData.senderUid === user.uid ? 'Cancelled' : 'Rejected',
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        });
+
+        showToast(`${clampStr(targetName || 'Player', 40)} blocked for Rival interactions.`, 'info');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `rival_blocks/${blockId}`);
+      }
+    },
+    [user, showToast],
+  );
+
+  const unblockPlayerForRival = useCallback(
+    async (targetUid: string) => {
+      if (!user) throw new Error('Sign in required.');
+      const blockId = getRivalBlockId(user.uid, (targetUid || '').trim());
+      if (!blockId) return;
+      try {
+        await deleteDoc(doc(db, 'rival_blocks', blockId));
+        showToast('Player unblocked.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `rival_blocks/${blockId}`);
+      }
+    },
+    [user, showToast],
+  );
+
+  const reportRival = useCallback(
+    async (payload: {
+      targetUid: string;
+      targetName: string;
+      pairId?: string;
+      reason: string;
+      details?: string;
+    }) => {
+      if (!user || !user.emailVerified) throw new Error('Verified sign-in required.');
+      const cleanTarget = (payload.targetUid || '').trim();
+      const cleanReason = clampStr(payload.reason, 100);
+      if (!cleanTarget || cleanTarget === user.uid) {
+        throw new Error('Cannot report yourself.');
+      }
+      if (cleanReason.length < 2) {
+        throw new Error('Select or describe a reason for reporting.');
+      }
+
+      const reportId = generateTxGroupId('RRPT');
+      const pairId = payload.pairId || getCanonicalRivalPairId(user.uid, cleanTarget);
+      try {
+        await setDoc(doc(db, 'rival_reports', reportId), {
+          id: reportId,
+          reporterUid: user.uid,
+          reporterName: currentUserDisplayName,
+          targetUid: cleanTarget,
+          targetName: clampStr(payload.targetName || 'Player', 80) || 'Player',
+          pairId: clampStr(pairId, 128),
+          reason: cleanReason,
+          details: clampStr(payload.details || '', 300),
+          status: 'Open',
+          resolutionNote: '',
+          reviewedBy: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Report submitted to DeeNex moderation team.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `rival_reports/${reportId}`);
+      }
+    },
+    [user, currentUserDisplayName, showToast],
+  );
+
+  const updateRivalNotificationPrefs = useCallback(
+    async (
+      updates: Partial<
+        Pick<
+          NotificationPreference,
+          'rivalRequests' | 'rivalAccepted' | 'rivalOvertakes' | 'rivalRankUps' | 'rivalH2h'
+        >
+      >,
+    ) => {
+      if (!user) throw new Error('Sign in required.');
+      const prefRef = doc(db, 'users', user.uid, 'private', 'preferences');
+      const base: NotificationPreference = {
+        userId: user.uid,
+        pushEnabled: notificationPref ? notificationPref.pushEnabled : true,
+        leadMinutes: notificationPref ? notificationPref.leadMinutes : 5,
+        rivalRequests: notificationPref?.rivalRequests ?? true,
+        rivalAccepted: notificationPref?.rivalAccepted ?? true,
+        rivalOvertakes: notificationPref?.rivalOvertakes ?? true,
+        rivalRankUps: notificationPref?.rivalRankUps ?? true,
+        rivalH2h: notificationPref?.rivalH2h ?? true,
+      };
+      try {
+        await setDoc(prefRef, {
+          ...base,
+          ...updates,
+          updatedAt: serverTimestamp(),
+        });
+        showToast('Rival alert preferences saved.', 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/private/preferences`);
+      }
+    },
+    [user, notificationPref, showToast],
+  );
+
+  const adminResolveRivalReport = useCallback(
+    async (reportId: string, status: RivalReport['status'], resolutionNote: string) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const repRef = doc(db, 'rival_reports', reportId);
+      const cleanNote = clampStr(resolutionNote || `Marked ${status} by Admin`, 240);
+      try {
+        const snap = await getDoc(repRef);
+        if (!snap.exists()) throw new Error('Report not found.');
+        const rep = snap.data() as RivalReport;
+        const batch = writeBatch(db);
+        batch.update(repRef, {
+          status,
+          resolutionNote: cleanNote,
+          reviewedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        const auditId = generateTxGroupId('RMDR');
+        batch.set(doc(db, 'admin_logs', auditId), {
+          id: auditId,
+          adminUid: user.uid,
+          adminName: currentUserDisplayName,
+          targetUserId: rep.targetUid,
+          targetUserName: clampStr(rep.targetName, 80) || 'Player',
+          action: `ResolveRivalReport:${status}`,
+          category: 'RivalModeration',
+          amount: 0,
+          balanceBefore: 0,
+          balanceAfter: 0,
+          referenceId: reportId,
+          note: cleanNote.slice(0, 200),
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+        showToast(`Rival report updated to ${status}.`, 'success');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `rival_reports/${reportId}`);
+      }
+    },
+    [user, isAdmin, currentUserDisplayName, showToast],
+  );
+
+  const adminRemoveRivalry = useCallback(
+    async (pairId: string, reason: string) => {
+      if (!user || !isAdmin) throw new Error('Admin authorization required.');
+      const cleanReason = clampStr(reason || 'Removed by Admin moderation review', 200);
+      const rivalryRef = doc(db, 'rivalries', pairId);
+      const reqRef = doc(db, 'rival_requests', pairId);
+
+      try {
+        await runTransaction(db, async (tx) => {
+          const [rivSnap, reqSnap] = await Promise.all([tx.get(rivalryRef), tx.get(reqRef)]);
+          if (!rivSnap.exists()) throw new Error('Rivalry no longer exists.');
+          const riv = rivSnap.data() as RivalRelationship;
+          const rosterARef = doc(db, 'rival_rosters', riv.userA);
+          const rosterBRef = doc(db, 'rival_rosters', riv.userB);
+          const [rosterASnap, rosterBSnap] = await Promise.all([
+            tx.get(rosterARef),
+            tx.get(rosterBRef),
+          ]);
+
+          if (rosterASnap.exists()) {
+            const listA = ((rosterASnap.data() as RivalRoster).activeRivalUids || []).filter(
+              (id) => id !== riv.userB,
+            );
+            tx.update(rosterARef, {
+              activeRivalUids: listA,
+              activeCount: listA.length,
+              lastAction: 'admin',
+              lastPairId: pairId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          if (rosterBSnap.exists()) {
+            const listB = ((rosterBSnap.data() as RivalRoster).activeRivalUids || []).filter(
+              (id) => id !== riv.userA,
+            );
+            tx.update(rosterBRef, {
+              activeRivalUids: listB,
+              activeCount: listB.length,
+              lastAction: 'admin',
+              lastPairId: pairId,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          if (reqSnap.exists() && (reqSnap.data() as RivalRequest).status === 'Accepted') {
+            tx.update(reqRef, {
+              status: 'Removed',
+              updatedAt: serverTimestamp(),
+            });
+          }
+          tx.delete(rivalryRef);
+
+          const auditId = generateTxGroupId('RMRM');
+          tx.set(doc(db, 'admin_logs', auditId), {
+            id: auditId,
+            adminUid: user.uid,
+            adminName: currentUserDisplayName,
+            targetUserId: riv.userA,
+            targetUserName: clampStr(`${riv.userAName} vs ${riv.userBName}`, 80) || 'Rivalry',
+            action: 'AdminRemoveRivalry',
+            category: 'RivalModeration',
+            amount: 0,
+            balanceBefore: 0,
+            balanceAfter: 0,
+            referenceId: pairId,
+            note: cleanReason,
+            createdAt: serverTimestamp(),
+          });
+        });
+        showToast('Rivalry removed and action logged.', 'info');
+      } catch (err) {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.DELETE, `rivalries/${pairId}`);
+      }
+    },
+    [user, isAdmin, currentUserDisplayName, showToast],
+  );
+
   return (
     <ArenaContext.Provider
       value={{
@@ -6014,6 +7251,30 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         adminDeleteMission,
         adminSeedDefaultMissions,
         adminMarkMissionProgressComplete,
+        myRivalRoster,
+        myRivalRequests,
+        myRivalries,
+        allActiveRivalries,
+        myRivalMatchRecords,
+        allVerifiedRivalMatchRecords,
+        myRivalBlocks,
+        myRivalReports,
+        rivalPlayerDirCache,
+        allAdminRivalries,
+        allAdminRivalReports,
+        searchPlayersForRival,
+        fetchPublicRivalTarget,
+        sendRivalRequest,
+        acceptRivalRequest,
+        rejectRivalRequest,
+        cancelRivalRequest,
+        removeRivalry,
+        blockPlayerForRival,
+        unblockPlayerForRival,
+        reportRival,
+        updateRivalNotificationPrefs,
+        adminResolveRivalReport,
+        adminRemoveRivalry,
       }}
     >
       {children}

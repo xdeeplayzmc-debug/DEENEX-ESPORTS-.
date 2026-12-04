@@ -219,7 +219,7 @@ service cloud.firestore {
         data.category in [
           'DemoCredit', 'WithdrawalSim', 'WalletAdjustment', 'WalletStatus', 'Security',
           'RankAdjustment', 'SeasonReset', 'LegendException',
-          'ReferralAdjustment', 'MissionAdjustment'
+          'ReferralAdjustment', 'MissionAdjustment', 'RivalModeration'
         ] &&
         data.amount is number && data.amount >= 0 && data.amount <= 10000000 &&
         data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 10000000 &&
@@ -259,9 +259,10 @@ service cloud.firestore {
           'uid', 'username', 'ign', 'displayName', 'photoURL', 'isBanned', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'username', 'ign', 'displayName', 'photoURL', 'isBanned', 'updatedAt'
+          'uid', 'playerCode', 'username', 'ign', 'displayName', 'photoURL', 'isBanned', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
+        (!('playerCode' in data) || (data.playerCode is string && data.playerCode.size() <= 16)) &&
         data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
         data.ign is string && data.ign.size() <= 40 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
@@ -300,7 +301,8 @@ service cloud.firestore {
           'demo_credit_added', 'payment_sent', 'payment_received', 'payment_failed',
           'withdrawal_submitted', 'withdrawal_approved', 'withdrawal_rejected',
           'qr_expired', 'security_warning', 'rank_up', 'rank_update',
-          'referral_reward', 'mission_reward'
+          'referral_reward', 'mission_reward',
+          'rival_request', 'rival_accepted', 'rival_overtake', 'rival_rank_up', 'rival_h2h_result'
         ] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 300 &&
@@ -494,10 +496,19 @@ service cloud.firestore {
 
     function isValidNotificationPreference(data) {
       return data.keys().hasAll(['userId', 'pushEnabled', 'leadMinutes', 'updatedAt']) &&
-        data.keys().hasOnly(['userId', 'pushEnabled', 'leadMinutes', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'pushEnabled', 'leadMinutes',
+          'rivalRequests', 'rivalAccepted', 'rivalOvertakes', 'rivalRankUps', 'rivalH2h',
+          'updatedAt'
+        ]) &&
         isValidId(data.userId) &&
         data.pushEnabled is bool &&
         data.leadMinutes is int && data.leadMinutes >= 1 && data.leadMinutes <= 60 &&
+        (!('rivalRequests' in data) || data.rivalRequests is bool) &&
+        (!('rivalAccepted' in data) || data.rivalAccepted is bool) &&
+        (!('rivalOvertakes' in data) || data.rivalOvertakes is bool) &&
+        (!('rivalRankUps' in data) || data.rivalRankUps is bool) &&
+        (!('rivalH2h' in data) || data.rivalH2h is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -1139,6 +1150,174 @@ service cloud.firestore {
         );
     }
 
+    function canonicalPairId(uid1, uid2) {
+      return uid1 < uid2 ? uid1 + '__' + uid2 : uid2 + '__' + uid1;
+    }
+
+    function isBlockedPair(uid1, uid2) {
+      return exists(/databases/$(database)/documents/rival_blocks/$(uid1 + '__' + uid2)) ||
+        exists(/databases/$(database)/documents/rival_blocks/$(uid2 + '__' + uid1));
+    }
+
+    function isValidRivalRoster(data) {
+      return data.keys().hasAll(['uid', 'activeRivalUids', 'activeCount', 'lastAction', 'lastPairId', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'activeRivalUids', 'activeCount', 'lastAction', 'lastPairId', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.activeRivalUids is list &&
+        data.activeRivalUids.size() <= 3 &&
+        (data.activeRivalUids.size() == 0 || data.activeRivalUids[0] is string) &&
+        data.activeCount is int &&
+        data.activeCount >= 0 &&
+        data.activeCount <= 3 &&
+        data.activeCount == data.activeRivalUids.size() &&
+        data.lastAction in ['init', 'accept', 'remove', 'admin'] &&
+        data.lastPairId is string &&
+        data.lastPairId.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRivalRequest(data) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'receiverUid', 'participants',
+          'senderName', 'senderUsername', 'senderPhoto',
+          'receiverName', 'receiverUsername', 'receiverPhoto',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderUid', 'receiverUid', 'participants',
+          'senderName', 'senderUsername', 'senderPhoto',
+          'receiverName', 'receiverUsername', 'receiverPhoto',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.senderUid) &&
+        isValidId(data.receiverUid) &&
+        data.senderUid != data.receiverUid &&
+        data.participants is list &&
+        data.participants.size() == 2 &&
+        data.participants[0] is string &&
+        data.participants[1] is string &&
+        data.senderUid in data.participants &&
+        data.receiverUid in data.participants &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.senderUsername is string && data.senderUsername.size() <= 40 &&
+        data.senderPhoto is string && data.senderPhoto.size() <= 500 &&
+        data.receiverName is string && data.receiverName.size() >= 1 && data.receiverName.size() <= 80 &&
+        data.receiverUsername is string && data.receiverUsername.size() <= 40 &&
+        data.receiverPhoto is string && data.receiverPhoto.size() <= 500 &&
+        data.status in ['Pending', 'Accepted', 'Rejected', 'Cancelled', 'Removed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRivalRelationship(data) {
+      return data.keys().hasAll([
+          'id', 'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'winsA', 'winsB', 'draws', 'totalMatches', 'lastMatchAtMs',
+          'status', 'createdByRequestId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'winsA', 'winsB', 'draws', 'totalMatches', 'lastMatchAtMs',
+          'status', 'createdByRequestId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.userA < data.userB &&
+        data.participants is list &&
+        data.participants.size() == 2 &&
+        data.participants[0] == data.userA &&
+        data.participants[1] == data.userB &&
+        data.userAName is string && data.userAName.size() >= 1 && data.userAName.size() <= 80 &&
+        data.userBName is string && data.userBName.size() >= 1 && data.userBName.size() <= 80 &&
+        data.winsA is int && data.winsA >= 0 && data.winsA <= 100000 &&
+        data.winsB is int && data.winsB >= 0 && data.winsB <= 100000 &&
+        data.draws is int && data.draws >= 0 && data.draws <= 100000 &&
+        data.totalMatches is int && data.totalMatches >= 0 && data.totalMatches <= 100000 &&
+        data.lastMatchAtMs is int && data.lastMatchAtMs >= 0 &&
+        data.status == 'Active' &&
+        isValidId(data.createdByRequestId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRivalMatchRecord(data) {
+      return data.keys().hasAll([
+          'id', 'tournamentId', 'tournamentTitle', 'seasonId', 'pairId',
+          'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'placementA', 'placementB', 'killsA', 'killsB',
+          'winnerUid', 'outcome', 'status', 'verifiedBy', 'processedAtMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tournamentId', 'tournamentTitle', 'seasonId', 'pairId',
+          'userA', 'userB', 'participants', 'userAName', 'userBName',
+          'placementA', 'placementB', 'killsA', 'killsB',
+          'winnerUid', 'outcome', 'status', 'verifiedBy', 'processedAtMs', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.tournamentId) &&
+        data.tournamentTitle is string && data.tournamentTitle.size() >= 1 && data.tournamentTitle.size() <= 120 &&
+        isValidId(data.seasonId) &&
+        isValidId(data.pairId) &&
+        isValidId(data.userA) &&
+        isValidId(data.userB) &&
+        data.userA < data.userB &&
+        data.participants is list &&
+        data.participants.size() == 2 &&
+        data.participants[0] == data.userA &&
+        data.participants[1] == data.userB &&
+        data.userAName is string && data.userAName.size() >= 1 && data.userAName.size() <= 80 &&
+        data.userBName is string && data.userBName.size() >= 1 && data.userBName.size() <= 80 &&
+        data.placementA is int && data.placementA >= 0 && data.placementA <= 500 &&
+        data.placementB is int && data.placementB >= 0 && data.placementB <= 500 &&
+        data.killsA is int && data.killsA >= 0 && data.killsA <= 500 &&
+        data.killsB is int && data.killsB >= 0 && data.killsB <= 500 &&
+        data.winnerUid is string && data.winnerUid.size() >= 1 && data.winnerUid.size() <= 128 &&
+        data.outcome in ['A_WIN', 'B_WIN', 'DRAW'] &&
+        data.status in ['Verified', 'Invalidated'] &&
+        isValidId(data.verifiedBy) &&
+        data.processedAtMs is int && data.processedAtMs >= 0 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRivalBlockRecord(data) {
+      return data.keys().hasAll(['id', 'blockerUid', 'blockedUid', 'blockedName', 'reason', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'blockerUid', 'blockedUid', 'blockedName', 'reason', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.blockerUid) &&
+        isValidId(data.blockedUid) &&
+        data.blockerUid != data.blockedUid &&
+        data.blockedName is string && data.blockedName.size() >= 1 && data.blockedName.size() <= 80 &&
+        data.reason is string && data.reason.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRivalReport(data) {
+      return data.keys().hasAll([
+          'id', 'reporterUid', 'reporterName', 'targetUid', 'targetName', 'pairId',
+          'reason', 'details', 'status', 'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'reporterUid', 'reporterName', 'targetUid', 'targetName', 'pairId',
+          'reason', 'details', 'status', 'resolutionNote', 'reviewedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.reporterUid) &&
+        data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80 &&
+        isValidId(data.targetUid) &&
+        data.targetUid != data.reporterUid &&
+        data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 80 &&
+        data.pairId is string && data.pairId.size() <= 128 &&
+        data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 100 &&
+        data.details is string && data.details.size() <= 300 &&
+        data.status in ['Open', 'Investigating', 'Resolved', 'Dismissed'] &&
+        data.resolutionNote is string && data.resolutionNote.size() <= 240 &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Users collection (Virtual DNex Coins balance, XP/level, referral identity & profile stats)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -1273,6 +1452,21 @@ service cloud.firestore {
               existsAfter(/databases/$(database)/documents/transactions/$(incoming().referenceId + '_IN')) &&
               getAfter(/databases/$(database)/documents/transactions/$(incoming().referenceId + '_IN')).data.userId == userId &&
               getAfter(/databases/$(database)/documents/transactions/$(incoming().referenceId + '_IN')).data.counterpartyId == request.auth.uid
+            ) ||
+            (
+              incoming().category == 'rival_request' &&
+              isValidId(incoming().referenceId) &&
+              existsAfter(/databases/$(database)/documents/rival_requests/$(incoming().referenceId)) &&
+              getAfter(/databases/$(database)/documents/rival_requests/$(incoming().referenceId)).data.senderUid == request.auth.uid &&
+              getAfter(/databases/$(database)/documents/rival_requests/$(incoming().referenceId)).data.receiverUid == userId &&
+              getAfter(/databases/$(database)/documents/rival_requests/$(incoming().referenceId)).data.status == 'Pending'
+            ) ||
+            (
+              incoming().category == 'rival_accepted' &&
+              isValidId(incoming().referenceId) &&
+              existsAfter(/databases/$(database)/documents/rivalries/$(incoming().referenceId)) &&
+              userId in getAfter(/databases/$(database)/documents/rivalries/$(incoming().referenceId)).data.participants &&
+              request.auth.uid in getAfter(/databases/$(database)/documents/rivalries/$(incoming().referenceId)).data.participants
             )
           );
         allow update: if isVerifiedEmail() &&
@@ -2180,6 +2374,335 @@ service cloud.firestore {
           )
         );
       allow update, delete: if false;
+    }
+
+    // ==========================================
+    // DEENEX RIVAL SYSTEM RULES
+    // ==========================================
+
+    // Atomic per-player rival slot counter enforcing hard max of 3 active rivals
+    match /rival_rosters/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isValidRivalRoster(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().activeCount == 0 &&
+            incoming().activeRivalUids.size() == 0 &&
+            incoming().lastAction == 'init' &&
+            incoming().lastPairId == ''
+          ) ||
+          (
+            incoming().lastAction == 'accept' &&
+            isValidId(incoming().lastPairId) &&
+            incoming().activeCount == 1 &&
+            incoming().activeRivalUids.size() == 1 &&
+            incoming().activeRivalUids[0] != userId &&
+            existsAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)) &&
+            userId in getAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)).data.participants &&
+            request.auth.uid in getAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)).data.participants &&
+            existsAfter(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)) &&
+            getAfter(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)).data.status == 'Accepted' &&
+            getAfter(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)).data.receiverUid == request.auth.uid
+          )
+        );
+      allow update: if isVerifiedEmail() &&
+        isValidId(userId) &&
+        isValidRivalRoster(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().lastAction == 'accept' &&
+            isValidId(incoming().lastPairId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'activeRivalUids', 'activeCount', 'lastAction', 'lastPairId', 'updatedAt'
+            ]) &&
+            incoming().activeCount <= 3 &&
+            incoming().activeRivalUids.size() == existing().activeRivalUids.size() + 1 &&
+            incoming().activeRivalUids.hasAll(existing().activeRivalUids) &&
+            !exists(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)) &&
+            existsAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)) &&
+            userId in getAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)).data.participants &&
+            request.auth.uid in getAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)).data.participants &&
+            exists(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)) &&
+            get(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)).data.status == 'Pending' &&
+            get(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)).data.receiverUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/rival_requests/$(incoming().lastPairId)).data.status == 'Accepted'
+          ) ||
+          (
+            incoming().lastAction == 'remove' &&
+            isValidId(incoming().lastPairId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'activeRivalUids', 'activeCount', 'lastAction', 'lastPairId', 'updatedAt'
+            ]) &&
+            incoming().activeRivalUids.size() == existing().activeRivalUids.size() - 1 &&
+            existing().activeRivalUids.hasAll(incoming().activeRivalUids) &&
+            exists(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)) &&
+            !existsAfter(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)) &&
+            userId in get(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)).data.participants &&
+            request.auth.uid in get(/databases/$(database)/documents/rivalries/$(incoming().lastPairId)).data.participants
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Canonical pair-keyed rival invitations (prevents duplicate & simultaneous reverse requests)
+    match /rival_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          (resource == null && requestId.matches('^(.*__' + request.auth.uid + '|' + request.auth.uid + '__.*)$')) ||
+          (resource != null && request.auth.uid in existing().participants)
+        ))
+      );
+      allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.participants);
+      allow create: if isVerifiedEmail() &&
+        isValidId(requestId) &&
+        isValidRivalRequest(incoming()) &&
+        incoming().id == requestId &&
+        requestId == canonicalPairId(incoming().senderUid, incoming().receiverUid) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().status == 'Pending' &&
+        !isUserBanned(request.auth.uid) &&
+        !isUserBanned(incoming().receiverUid) &&
+        exists(/databases/$(database)/documents/player_directory/$(incoming().receiverUid)) &&
+        !isBlockedPair(incoming().senderUid, incoming().receiverUid) &&
+        !exists(/databases/$(database)/documents/rivalries/$(requestId)) &&
+        (
+          !exists(/databases/$(database)/documents/rival_rosters/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/rival_rosters/$(request.auth.uid)).data.activeCount < 3
+        ) &&
+        (
+          !exists(/databases/$(database)/documents/rival_rosters/$(incoming().receiverUid)) ||
+          get(/databases/$(database)/documents/rival_rosters/$(incoming().receiverUid)).data.activeCount < 3
+        ) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail() &&
+        isValidId(requestId) &&
+        isValidRivalRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().participants == existing().participants &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            // Recipient accepts Pending request atomically with rivalry creation & both rosters <= 3
+            existing().status == 'Pending' &&
+            existing().receiverUid == request.auth.uid &&
+            incoming().status == 'Accepted' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            !isUserBanned(existing().senderUid) &&
+            !isUserBanned(existing().receiverUid) &&
+            !isBlockedPair(existing().senderUid, existing().receiverUid) &&
+            !exists(/databases/$(database)/documents/rivalries/$(requestId)) &&
+            existsAfter(/databases/$(database)/documents/rivalries/$(requestId)) &&
+            existsAfter(/databases/$(database)/documents/rival_rosters/$(existing().senderUid)) &&
+            getAfter(/databases/$(database)/documents/rival_rosters/$(existing().senderUid)).data.activeCount <= 3 &&
+            existsAfter(/databases/$(database)/documents/rival_rosters/$(existing().receiverUid)) &&
+            getAfter(/databases/$(database)/documents/rival_rosters/$(existing().receiverUid)).data.activeCount <= 3
+          ) ||
+          (
+            // Recipient rejects Pending request (creates zero rivalry)
+            existing().status == 'Pending' &&
+            existing().receiverUid == request.auth.uid &&
+            incoming().status == 'Rejected' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            !existsAfter(/databases/$(database)/documents/rivalries/$(requestId))
+          ) ||
+          (
+            // Sender cancels Pending request
+            existing().status == 'Pending' &&
+            existing().senderUid == request.auth.uid &&
+            incoming().status == 'Cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            !existsAfter(/databases/$(database)/documents/rivalries/$(requestId))
+          ) ||
+          (
+            // Active rivalry removed by either participant (transitions request to Removed)
+            existing().status == 'Accepted' &&
+            request.auth.uid in existing().participants &&
+            incoming().status == 'Removed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            !existsAfter(/databases/$(database)/documents/rivalries/$(requestId))
+          ) ||
+          (
+            // Re-invite after Rejected / Cancelled / Removed
+            existing().status in ['Rejected', 'Cancelled', 'Removed'] &&
+            incoming().status == 'Pending' &&
+            incoming().senderUid == request.auth.uid &&
+            incoming().receiverUid in existing().participants &&
+            incoming().receiverUid != request.auth.uid &&
+            !isUserBanned(request.auth.uid) &&
+            !isUserBanned(incoming().receiverUid) &&
+            !isBlockedPair(incoming().senderUid, incoming().receiverUid) &&
+            !exists(/databases/$(database)/documents/rivalries/$(requestId)) &&
+            (
+              !exists(/databases/$(database)/documents/rival_rosters/$(request.auth.uid)) ||
+              get(/databases/$(database)/documents/rival_rosters/$(request.auth.uid)).data.activeCount < 3
+            ) &&
+            (
+              !exists(/databases/$(database)/documents/rival_rosters/$(incoming().receiverUid)) ||
+              get(/databases/$(database)/documents/rival_rosters/$(incoming().receiverUid)).data.activeCount < 3
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'senderUid', 'receiverUid', 'senderName', 'senderUsername', 'senderPhoto',
+              'receiverName', 'receiverUsername', 'receiverPhoto', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // Active rivalries (created ONLY via accepted request; H2H stats strictly Admin/Server writable)
+    match /rivalries/{pairId} {
+      allow get: if isValidId(pairId) && (
+        isAdmin() ||
+        (resource == null && isSignedIn()) ||
+        (resource != null && (
+          existing().status == 'Active' ||
+          (isSignedIn() && request.auth.uid in existing().participants)
+        ))
+      );
+      allow list: if isAdmin() ||
+        resource.data.status == 'Active' ||
+        (isSignedIn() && request.auth.uid in resource.data.participants);
+      allow create: if isVerifiedEmail() &&
+        isValidId(pairId) &&
+        isValidRivalRelationship(incoming()) &&
+        incoming().id == pairId &&
+        pairId == incoming().userA + '__' + incoming().userB &&
+        incoming().winsA == 0 &&
+        incoming().winsB == 0 &&
+        incoming().draws == 0 &&
+        incoming().totalMatches == 0 &&
+        incoming().lastMatchAtMs == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            request.auth.uid in incoming().participants &&
+            !isBlockedPair(incoming().userA, incoming().userB) &&
+            incoming().createdByRequestId == pairId &&
+            exists(/databases/$(database)/documents/rival_requests/$(pairId)) &&
+            get(/databases/$(database)/documents/rival_requests/$(pairId)).data.status == 'Pending' &&
+            get(/databases/$(database)/documents/rival_requests/$(pairId)).data.receiverUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/rival_requests/$(pairId)).data.status == 'Accepted' &&
+            existsAfter(/databases/$(database)/documents/rival_rosters/$(incoming().userA)) &&
+            getAfter(/databases/$(database)/documents/rival_rosters/$(incoming().userA)).data.activeCount <= 3 &&
+            existsAfter(/databases/$(database)/documents/rival_rosters/$(incoming().userB)) &&
+            getAfter(/databases/$(database)/documents/rival_rosters/$(incoming().userB)).data.activeCount <= 3
+          )
+        );
+      allow update: if isAdmin() &&
+        isValidId(pairId) &&
+        isValidRivalRelationship(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userA == existing().userA &&
+        incoming().userB == existing().userB &&
+        incoming().participants == existing().participants &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isVerifiedEmail() &&
+        isValidId(pairId) && (
+          isAdmin() ||
+          (
+            request.auth.uid in existing().participants &&
+            (
+              !exists(/databases/$(database)/documents/rival_rosters/$(existing().userA)) ||
+              !existsAfter(/databases/$(database)/documents/rival_rosters/$(existing().userA)) ||
+              getAfter(/databases/$(database)/documents/rival_rosters/$(existing().userA)).data.activeCount == get(/databases/$(database)/documents/rival_rosters/$(existing().userA)).data.activeCount - 1
+            ) &&
+            (
+              !exists(/databases/$(database)/documents/rival_rosters/$(existing().userB)) ||
+              !existsAfter(/databases/$(database)/documents/rival_rosters/$(existing().userB)) ||
+              getAfter(/databases/$(database)/documents/rival_rosters/$(existing().userB)).data.activeCount == get(/databases/$(database)/documents/rival_rosters/$(existing().userB)).data.activeCount - 1
+            )
+          )
+        );
+    }
+
+    // Verified H2H match records (strictly Admin/Server-created from verified match results only)
+    match /rival_match_records/{recordId} {
+      allow get: if isValidId(recordId) && (isAdmin() || existing().status == 'Verified');
+      allow list: if isAdmin() || resource.data.status == 'Verified';
+      allow create: if isAdmin() &&
+        isValidId(recordId) &&
+        isValidRivalMatchRecord(incoming()) &&
+        incoming().id == recordId &&
+        incoming().status == 'Verified' &&
+        incoming().verifiedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/match_verifications/$(incoming().tournamentId));
+      allow update: if isAdmin() &&
+        isValidId(recordId) &&
+        isValidRivalMatchRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().tournamentId == existing().tournamentId &&
+        incoming().pairId == existing().pairId &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // Player-to-player rival block records ({blockerUid}__{blockedUid})
+    match /rival_blocks/{blockId} {
+      allow get: if isValidId(blockId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          (resource == null && blockId.matches('^(.*__' + request.auth.uid + '|' + request.auth.uid + '__.*)$')) ||
+          (resource != null && (existing().blockerUid == request.auth.uid || existing().blockedUid == request.auth.uid))
+        ))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        (resource.data.blockerUid == request.auth.uid || resource.data.blockedUid == request.auth.uid)
+      );
+      allow create: if isVerifiedEmail() &&
+        isValidId(blockId) &&
+        isValidRivalBlockRecord(incoming()) &&
+        incoming().id == blockId &&
+        blockId == incoming().blockerUid + '__' + incoming().blockedUid &&
+        incoming().blockerUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedEmail() &&
+        isValidId(blockId) &&
+        (isAdmin() || existing().blockerUid == request.auth.uid);
+    }
+
+    // Rivalry abuse & fraud reports (Admin moderated)
+    match /rival_reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().reporterUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.reporterUid == request.auth.uid);
+      allow create: if isVerifiedEmail() &&
+        isValidId(reportId) &&
+        isValidRivalReport(incoming()) &&
+        incoming().id == reportId &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().status == 'Open' &&
+        incoming().resolutionNote == '' &&
+        incoming().reviewedBy == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(reportId) &&
+        isValidRivalReport(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().reporterUid == existing().reporterUid &&
+        incoming().targetUid == existing().targetUid &&
+        incoming().reviewedBy == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(reportId);
     }
   }
 }
