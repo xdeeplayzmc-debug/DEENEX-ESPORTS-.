@@ -545,7 +545,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeBroadcastAlert, setActiveBroadcastAlert] = useState<Announcement | null>(null);
 
   const [allRegistrations, setAllRegistrations] = useState<Registration[]>([]);
-  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [rawUsers, setRawUsers] = useState<UserProfile[]>([]);
+  const [adminDirectoryUsers, setAdminDirectoryUsers] = useState<PlayerDirectoryEntry[]>([]);
   const [adminUids, setAdminUids] = useState<string[]>([]);
   const [roomClockMs, setRoomClockMs] = useState<number>(() => Date.now());
 
@@ -584,6 +585,87 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [rivalPlayerDirCache, setRivalPlayerDirCache] = useState<Record<string, PlayerDirectoryEntry>>({});
   const [allAdminRivalries, setAllAdminRivalries] = useState<RivalRelationship[]>([]);
   const [allAdminRivalReports, setAllAdminRivalReports] = useState<RivalReport[]>([]);
+
+  const allUsers = useMemo<UserProfile[]>(() => {
+    const merged = new Map<string, UserProfile>();
+
+    const dirByUid = new Map<string, PlayerDirectoryEntry>();
+    for (const d of adminDirectoryUsers) {
+      if (d.uid) dirByUid.set(d.uid, d);
+    }
+
+    const walletByUid = new Map<string, WalletAccount>();
+    for (const w of allWallets) {
+      if (w.userId) walletByUid.set(w.userId, w);
+    }
+
+    const rankByUid = new Map<string, RankProfile>();
+    for (const r of rawRankProfiles) {
+      if (r.uid) rankByUid.set(r.uid, r);
+    }
+
+    const regByUid = new Map<string, Registration>();
+    for (const reg of allRegistrations) {
+      if (reg.userId && !regByUid.has(reg.userId)) {
+        regByUid.set(reg.userId, reg);
+      }
+    }
+
+    for (const u of rawUsers) {
+      if (!u.uid) continue;
+      const w = walletByUid.get(u.uid);
+      const d = dirByUid.get(u.uid);
+      const rp = rankByUid.get(u.uid);
+      merged.set(u.uid, {
+        ...u,
+        displayName: u.displayName || d?.displayName || rp?.displayName || 'Arena Player',
+        username: u.username || d?.username || rp?.username || '',
+        ign: u.ign || d?.ign || rp?.ign || '',
+        ffUid: u.ffUid || '',
+        photoURL: u.photoURL || d?.photoURL || rp?.photoURL || ASSETS.defaultAvatar,
+        walletBalance: typeof w?.balance === 'number' ? w.balance : u.walletBalance ?? 0,
+        isBanned: Boolean(u.isBanned || d?.isBanned || rp?.isBanned),
+      });
+    }
+
+    const candidateUids = new Set<string>([
+      ...dirByUid.keys(),
+      ...walletByUid.keys(),
+      ...rankByUid.keys(),
+      ...regByUid.keys(),
+    ]);
+
+    for (const uid of candidateUids) {
+      if (!uid || merged.has(uid)) continue;
+      const d = dirByUid.get(uid);
+      const w = walletByUid.get(uid);
+      const rp = rankByUid.get(uid);
+      const reg = regByUid.get(uid);
+      merged.set(uid, {
+        uid,
+        displayName: d?.displayName || rp?.displayName || reg?.playerName || 'Arena Player',
+        username: d?.username || rp?.username || '',
+        ign: d?.ign || rp?.ign || reg?.ign || '',
+        ffUid: reg?.ffUid || '',
+        photoURL: d?.photoURL || rp?.photoURL || ASSETS.defaultAvatar,
+        walletBalance: typeof w?.balance === 'number' ? w.balance : 0,
+        totalJoined: 0,
+        totalWins: rp?.lifetimeWins || 0,
+        totalEarnings: 0,
+        isBanned: Boolean(d?.isBanned || rp?.isBanned),
+        createdAt: rp?.createdAt || w?.createdAt || reg?.createdAt || d?.updatedAt,
+        updatedAt: d?.updatedAt || w?.updatedAt || rp?.updatedAt,
+      });
+    }
+
+    return Array.from(merged.values()).sort((a, b) => {
+      const timeDiff =
+        (getTsMillis(b.createdAt) || getTsMillis(b.updatedAt)) -
+        (getTsMillis(a.createdAt) || getTsMillis(a.updatedAt));
+      if (timeDiff !== 0) return timeDiff;
+      return (a.displayName || '').localeCompare(b.displayName || '');
+    });
+  }, [rawUsers, adminDirectoryUsers, allWallets, rawRankProfiles, allRegistrations]);
 
   const [toast, setToast] = useState<{ id: number; type: 'success' | 'error' | 'info'; message: string } | null>(
     null,
@@ -1076,7 +1158,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setMyRegistrations([]);
         setRoomCredentialsByTournament({});
         setAllRegistrations([]);
-        setAllUsers([]);
+        setRawUsers([]);
+        setAdminDirectoryUsers([]);
         setRatingHistory([]);
         setAllRatingHistory([]);
         setRankHistory([]);
@@ -1624,6 +1707,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!authReady || !user || !isAdmin) {
       setAdminUids([]);
+      setRawUsers([]);
+      setAdminDirectoryUsers([]);
       setAdminWalletLogs([]);
       setAdminAuditLogs([]);
       setSecurityEvents([]);
@@ -1635,25 +1720,69 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const unsubAllReg = onSnapshot(
-      query(collection(db, 'registrations'), orderBy('createdAt', 'desc')),
+      collection(db, 'registrations'),
       (snap) => {
-        setAllRegistrations(snap.docs.map((d) => ({ ...(d.data() as Registration), id: d.id })));
+        const list = snap.docs.map((d) => ({ ...(d.data() as Registration), id: d.id }));
+        list.sort((a, b) => getTsMillis(b.createdAt) - getTsMillis(a.createdAt));
+        setAllRegistrations(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'registrations'),
     );
 
     const unsubAllUsers = onSnapshot(
-      query(collection(db, 'users'), orderBy('createdAt', 'desc')),
+      collection(db, 'users'),
       (snap) => {
-        setAllUsers(snap.docs.map((d) => ({ ...(d.data() as UserProfile), id: d.id })) as UserProfile[]);
+        setRawUsers(
+          snap.docs.map((d) => {
+            const raw = d.data() as Partial<UserProfile>;
+            return {
+              ...raw,
+              uid: raw.uid || d.id,
+              displayName: raw.displayName || 'Arena Player',
+              username: raw.username || '',
+              ign: raw.ign || '',
+              ffUid: raw.ffUid || '',
+              photoURL: raw.photoURL || ASSETS.defaultAvatar,
+              walletBalance: typeof raw.walletBalance === 'number' ? raw.walletBalance : 0,
+              totalJoined: typeof raw.totalJoined === 'number' ? raw.totalJoined : 0,
+              totalWins: typeof raw.totalWins === 'number' ? raw.totalWins : 0,
+              totalEarnings: typeof raw.totalEarnings === 'number' ? raw.totalEarnings : 0,
+              isBanned: Boolean(raw.isBanned),
+            } as UserProfile;
+          }),
+        );
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'users'),
     );
 
-    const unsubAllWallets = onSnapshot(
-      query(collection(db, 'wallets'), orderBy('updatedAt', 'desc'), limit(200)),
+    const unsubAdminDirectory = onSnapshot(
+      collection(db, 'player_directory'),
       (snap) => {
-        setAllWallets(snap.docs.map((d) => ({ ...(d.data() as WalletAccount), userId: d.id })));
+        setAdminDirectoryUsers(
+          snap.docs.map((d) => {
+            const raw = d.data() as Partial<PlayerDirectoryEntry>;
+            return {
+              uid: raw.uid || d.id,
+              playerCode: raw.playerCode || getDeeNexPlayerCode(raw.uid || d.id),
+              username: raw.username || '',
+              ign: raw.ign || '',
+              displayName: raw.displayName || 'Arena Player',
+              photoURL: raw.photoURL || ASSETS.defaultAvatar,
+              isBanned: Boolean(raw.isBanned),
+              updatedAt: raw.updatedAt,
+            };
+          }),
+        );
+      },
+      () => {},
+    );
+
+    const unsubAllWallets = onSnapshot(
+      query(collection(db, 'wallets'), limit(1000)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ ...(d.data() as WalletAccount), userId: d.id }));
+        list.sort((a, b) => getTsMillis(b.updatedAt) - getTsMillis(a.updatedAt));
+        setAllWallets(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'wallets'),
     );
@@ -1801,6 +1930,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       unsubAllReg();
       unsubAllUsers();
+      unsubAdminDirectory();
       unsubAllWallets();
       unsubAllTx();
       unsubAllSessions();
@@ -4311,19 +4441,24 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     async (targetUid: string, nextBan: boolean) => {
       if (!isAdmin) throw new Error('Admin authorization required.');
       try {
+        const [userSnap, dirSnap, rankSnap] = await Promise.all([
+          getDoc(doc(db, 'users', targetUid)),
+          getDoc(doc(db, 'player_directory', targetUid)),
+          getDoc(doc(db, 'rank_profiles', targetUid)),
+        ]);
         const batch = writeBatch(db);
-        batch.update(doc(db, 'users', targetUid), {
-          isBanned: nextBan,
-          updatedAt: serverTimestamp(),
-        });
-        const dirSnap = await getDoc(doc(db, 'player_directory', targetUid));
+        if (userSnap.exists()) {
+          batch.update(doc(db, 'users', targetUid), {
+            isBanned: nextBan,
+            updatedAt: serverTimestamp(),
+          });
+        }
         if (dirSnap.exists()) {
           batch.update(doc(db, 'player_directory', targetUid), {
             isBanned: nextBan,
             updatedAt: serverTimestamp(),
           });
         }
-        const rankSnap = await getDoc(doc(db, 'rank_profiles', targetUid));
         if (rankSnap.exists()) {
           batch.update(doc(db, 'rank_profiles', targetUid), {
             isBanned: nextBan,

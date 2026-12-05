@@ -252,6 +252,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   // Users search & Wallet Management state
   const [userSearch, setUserSearch] = useState('');
+  const [userFilter, setUserFilter] = useState<'ALL' | 'ACTIVE' | 'ADMIN' | 'BANNED'>('ALL');
   const [walletSearch, setWalletSearch] = useState('');
   const [walletTargetUid, setWalletTargetUid] = useState('');
   const [walletAction, setWalletAction] = useState<AdminWalletAction>('AdminCredit');
@@ -342,11 +343,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     const list = q
       ? allUsers.filter(
           (u) =>
-            u.displayName.toLowerCase().includes(q) ||
-            u.ign.toLowerCase().includes(q) ||
+            (u.displayName || '').toLowerCase().includes(q) ||
+            (u.ign || '').toLowerCase().includes(q) ||
             (u.username || '').toLowerCase().includes(q) ||
-            u.ffUid.includes(q) ||
-            u.uid.toLowerCase().includes(q),
+            (u.ffUid || '').includes(q) ||
+            (u.uid || '').toLowerCase().includes(q),
         )
       : allUsers;
     return list;
@@ -429,14 +430,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    if (!q) return allUsers;
-    return allUsers.filter(
-      (u) =>
-        u.displayName.toLowerCase().includes(q) ||
-        u.ign.toLowerCase().includes(q) ||
-        u.ffUid.includes(q),
-    );
-  }, [allUsers, userSearch]);
+    return allUsers.filter((u) => {
+      const isUserAdmin = adminUids.includes(u.uid) || u.uid === user?.uid;
+      if (userFilter === 'ACTIVE' && u.isBanned) return false;
+      if (userFilter === 'BANNED' && !u.isBanned) return false;
+      if (userFilter === 'ADMIN' && !isUserAdmin) return false;
+      if (!q) return true;
+      const code = (u.uid || '').slice(0, 10).toLowerCase();
+      return (
+        (u.displayName || '').toLowerCase().includes(q) ||
+        (u.ign || '').toLowerCase().includes(q) ||
+        (u.username || '').toLowerCase().includes(q) ||
+        (u.ffUid || '').toLowerCase().includes(q) ||
+        (u.uid || '').toLowerCase().includes(q) ||
+        code.includes(q) ||
+        (u.referralCode || '').toLowerCase().includes(q)
+      );
+    });
+  }, [allUsers, userSearch, userFilter, adminUids, user]);
 
   if (!user || !isAdmin) {
     return (
@@ -3406,46 +3417,110 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* SECTION: USERS */}
       {section === 'users' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Users className="w-5 h-5 text-blue-400" />
               <h2 className="font-display text-2xl font-bold text-white">
-                Registered Players ({allUsers.length})
+                All Registered Users ({allUsers.length})
               </h2>
             </div>
-            <input
-              type="text"
-              value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
-              placeholder="Search name, IGN, or UID..."
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white w-64"
-            />
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="flex items-center gap-1 p-1 bg-[#0D101B] border border-slate-800 rounded-xl overflow-x-auto">
+                {(
+                  [
+                    { key: 'ALL', label: `All (${allUsers.length})` },
+                    {
+                      key: 'ACTIVE',
+                      label: `Active (${allUsers.filter((u) => !u.isBanned).length})`,
+                    },
+                    {
+                      key: 'ADMIN',
+                      label: `Admins (${allUsers.filter((u) => adminUids.includes(u.uid) || u.uid === user.uid).length})`,
+                    },
+                    {
+                      key: 'BANNED',
+                      label: `Suspended (${allUsers.filter((u) => u.isBanned).length})`,
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setUserFilter(tab.key)}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      userFilter === tab.key
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search name, @handle, IGN, or UID..."
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white w-full sm:w-64"
+              />
+            </div>
           </div>
 
           <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl divide-y divide-slate-800/80">
-            {filteredUsers.map((u) => {
-              const hasAdminDoc = adminUids.includes(u.uid);
-              const isSelfUser = u.uid === user.uid;
-              return (
-              <div
-                key={u.uid}
-                className="p-4 space-y-3"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <p className="text-sm font-semibold text-white flex flex-wrap items-center gap-1.5">
-                      <span>{u.displayName}</span>
-                      {u.ign && <span className="text-blue-300 font-normal">({u.ign})</span>}
-                      {(hasAdminDoc || isSelfUser) && (
-                        <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-200 text-[10px] font-semibold">
-                          Admin
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs font-mono text-slate-400 tabular-nums">
-                      Wallet {(u.walletBalance ?? 0).toLocaleString()} Coins · UID: {u.ffUid || 'Unlinked'} · Joined {u.totalJoined} · Wins {u.totalWins}
-                    </p>
-                  </div>
+            {filteredUsers.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-sm font-semibold text-white">No users match this filter</p>
+                <p className="text-xs text-slate-400">
+                  Try clearing the search query or switching back to All users.
+                </p>
+                {(userSearch || userFilter !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserSearch('');
+                      setUserFilter('ALL');
+                    }}
+                    className="mt-1 min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 cursor-pointer"
+                  >
+                    Show All {allUsers.length} Users
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredUsers.map((u) => {
+                const hasAdminDoc = adminUids.includes(u.uid);
+                const isSelfUser = u.uid === user.uid;
+                const liveBal = walletByUserId.get(u.uid)?.balance ?? u.walletBalance ?? 0;
+                const playerCode = (u.uid || '').slice(0, 10).toUpperCase();
+                return (
+                <div
+                  key={u.uid}
+                  className="p-4 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-sm font-semibold text-white flex flex-wrap items-center gap-1.5">
+                        <span>{u.displayName || 'Arena Player'}</span>
+                        {u.ign && <span className="text-blue-300 font-normal">({u.ign})</span>}
+                        {u.username && (
+                          <span className="text-xs font-mono text-slate-400">@{u.username}</span>
+                        )}
+                        {(hasAdminDoc || isSelfUser) && (
+                          <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-200 text-[10px] font-semibold">
+                            Admin
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-xs font-mono text-slate-400 tabular-nums">
+                        Wallet {liveBal.toLocaleString()} Coins · FF UID: {u.ffUid || 'Unlinked'} · Joined {u.totalJoined ?? 0} · Wins {u.totalWins ?? 0}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 break-all">
+                        ID: <span className="text-slate-300">{playerCode}</span> · UID: {u.uid}
+                      </p>
+                    </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <span
@@ -3589,7 +3664,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 )}
               </div>
               );
-            })}
+            })
+            )}
           </div>
         </div>
       )}
