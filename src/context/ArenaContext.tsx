@@ -813,12 +813,20 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const dirRef = doc(db, 'player_directory', firebaseUser.uid);
     const rankRef = doc(db, 'rank_profiles', firebaseUser.uid);
 
+    const safeRead = async <T,>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+      try {
+        return await fn();
+      } catch {
+        return fallback;
+      }
+    };
+
     try {
       const [userSnap, walletSnap, dirSnap, rankSnap] = await Promise.all([
         getDoc(userRef),
-        getDoc(walletRef),
-        getDoc(dirRef),
-        getDoc(rankRef),
+        safeRead(() => getDoc(walletRef), null),
+        safeRead(() => getDoc(dirRef), null),
+        safeRead(() => getDoc(rankRef), null),
       ]);
 
       const fallbackName =
@@ -826,9 +834,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Arena Player',
           80,
         ) || 'Arena Player';
+      const normalizedDefaultHandle = clampStr(
+        normalizeHandleKey(firebaseUser.email?.split('@')[0] || fallbackName),
+        40,
+      );
       const defaultUsername =
-        normalizeHandleKey(firebaseUser.email?.split('@')[0] || fallbackName) ||
-        `dnx_${firebaseUser.uid.slice(0, 6).toLowerCase()}`;
+        normalizedDefaultHandle || `dnx_${firebaseUser.uid.slice(0, 6).toLowerCase()}`;
       const safePhoto =
         firebaseUser.photoURL && firebaseUser.photoURL.length <= 500
           ? firebaseUser.photoURL
@@ -866,15 +877,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // Ignore storage errors
       }
 
-      const batch = writeBatch(db);
-      let hasWrites = false;
       let resolvedProfile = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
       let initialBalance = 0;
 
+      // Phase A: Critical core profile + private contact + wallet creation/repair
       if (!resolvedProfile) {
         let attributedReferrerUid = '';
         let attributedReferrerCode = '';
         let attributedReferrerName = 'Arena Player';
+        let activeExpiryDays = 14;
         if (pendingRefCode && firebaseUser.emailVerified) {
           try {
             const codeSnap = await getDoc(doc(db, 'referralCodes', pendingRefCode));
@@ -884,7 +895,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               : DEFAULT_REFERRAL_CONFIG;
             if (codeSnap.exists() && codeSnap.data()?.active) {
               const ownerUid = String(codeSnap.data()?.ownerUid || '');
-              const ownerName = clampStr(String(codeSnap.data()?.ownerName || 'Arena Player'), 80) || 'Arena Player';
+              const ownerName =
+                clampStr(String(codeSnap.data()?.ownerName || 'Arena Player'), 80) ||
+                'Arena Player';
               const attrCheck = validateNewReferralAttribution({
                 referrerUid: ownerUid,
                 referredUid: firebaseUser.uid,
@@ -897,34 +910,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 attributedReferrerUid = ownerUid;
                 attributedReferrerCode = pendingRefCode;
                 attributedReferrerName = ownerName;
-                const { source } = detectReferralAttributionSource();
-                const expiryDays = Math.max(1, Number(activeCfg.expiryWindowDays || 14));
-                batch.set(doc(db, 'referrals', firebaseUser.uid), {
-                  id: firebaseUser.uid,
-                  referrerUid: ownerUid,
-                  referrerName: ownerName,
-                  referrerCode: pendingRefCode,
-                  referredUid: firebaseUser.uid,
-                  referredName: fallbackName,
-                  referredIgn: '',
-                  status: 'Pending',
-                  attributionSource: source,
-                  deviceFingerprintHash: computeDeviceHeuristicHash(),
-                  eligibilityChecks: {
-                    emailVerified: Boolean(firebaseUser.emailVerified),
-                    profileCompleted: false,
-                    tournamentJoined: false,
-                  },
-                  rewardCoins: 0,
-                  rewardXp: 0,
-                  fraudFlag: false,
-                  fraudReason: '',
-                  expiresAtMs: Date.now() + expiryDays * 86400 * 1000,
-                  verifiedBy: '',
-                  processedAtMs: 0,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
+                activeExpiryDays = Math.max(1, Number(activeCfg.expiryWindowDays || 14));
               }
             }
           } catch {
@@ -937,7 +923,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // Ignore
         }
 
-        resolvedProfile = {
+        const baseNewProfile: UserProfile = {
           uid: firebaseUser.uid,
           displayName: fallbackName,
           username: defaultUsername,
@@ -950,27 +936,88 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           totalEarnings: 0,
           isBanned: false,
           referralCode: myReferralCode,
-          ...(attributedReferrerUid
-            ? { referredByUid: attributedReferrerUid, referredByCode: attributedReferrerCode }
-            : {}),
           xp: 0,
           level: 1,
         };
-        batch.set(userRef, {
-          ...resolvedProfile,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(contactRef, {
-          userId: firebaseUser.uid,
-          email: clampStr(firebaseUser.email || '', 160),
-          phone: '',
-          updatedAt: serverTimestamp(),
-        });
+
+        const commitCoreNewUser = async (withReferral: boolean) => {
+          const coreBatch = writeBatch(db);
+          const profilePayload: UserProfile =
+            withReferral && attributedReferrerUid
+              ? {
+                  ...baseNewProfile,
+                  referredByUid: attributedReferrerUid,
+                  referredByCode: attributedReferrerCode,
+                }
+              : baseNewProfile;
+
+          if (withReferral && attributedReferrerUid) {
+            const { source } = detectReferralAttributionSource();
+            coreBatch.set(doc(db, 'referrals', firebaseUser.uid), {
+              id: firebaseUser.uid,
+              referrerUid: attributedReferrerUid,
+              referrerName: attributedReferrerName,
+              referrerCode: attributedReferrerCode,
+              referredUid: firebaseUser.uid,
+              referredName: fallbackName,
+              referredIgn: '',
+              status: 'Pending',
+              attributionSource: source,
+              deviceFingerprintHash: computeDeviceHeuristicHash(),
+              eligibilityChecks: {
+                emailVerified: Boolean(firebaseUser.emailVerified),
+                profileCompleted: false,
+                tournamentJoined: false,
+              },
+              rewardCoins: 0,
+              rewardXp: 0,
+              fraudFlag: false,
+              fraudReason: '',
+              expiresAtMs: Date.now() + activeExpiryDays * 86400 * 1000,
+              verifiedBy: '',
+              processedAtMs: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          coreBatch.set(userRef, {
+            ...profilePayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          coreBatch.set(contactRef, {
+            userId: firebaseUser.uid,
+            email: clampStr(firebaseUser.email || '', 160),
+            phone: '',
+            updatedAt: serverTimestamp(),
+          });
+          if (!walletSnap || !walletSnap.exists()) {
+            coreBatch.set(walletRef, {
+              userId: firebaseUser.uid,
+              currency: 'DNex Coins',
+              balance: 0,
+              totalCreditsReceived: 0,
+              totalCreditsSpent: 0,
+              status: 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await coreBatch.commit();
+          return profilePayload;
+        };
+
         if (attributedReferrerUid) {
-          void attributedReferrerName;
+          try {
+            resolvedProfile = await commitCoreNewUser(true);
+          } catch {
+            // If referral doc validation fails for any reason, still guarantee user & wallet creation
+            resolvedProfile = await commitCoreNewUser(false);
+          }
+        } else {
+          resolvedProfile = await commitCoreNewUser(false);
         }
-        hasWrites = true;
       } else {
         try {
           if (pendingRefCode) localStorage.removeItem(REFERRAL_STORAGE_KEY);
@@ -979,97 +1026,121 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         initialBalance =
           typeof resolvedProfile.walletBalance === 'number' ? resolvedProfile.walletBalance : 0;
+
         if (typeof resolvedProfile.walletBalance !== 'number') {
-          batch.update(userRef, {
-            walletBalance: 0,
-            updatedAt: serverTimestamp(),
-          });
-          hasWrites = true;
+          try {
+            await updateDoc(userRef, {
+              walletBalance: 0,
+              updatedAt: serverTimestamp(),
+            });
+            resolvedProfile = { ...resolvedProfile, walletBalance: 0 };
+          } catch {
+            // Non-fatal
+          }
         }
+
         if (!resolvedProfile.referralCode) {
-          batch.update(userRef, {
-            referralCode: myReferralCode,
-            xp: typeof resolvedProfile.xp === 'number' ? resolvedProfile.xp : 0,
-            level: typeof resolvedProfile.level === 'number' ? resolvedProfile.level : 1,
-            updatedAt: serverTimestamp(),
-          });
-          resolvedProfile = { ...resolvedProfile, referralCode: myReferralCode };
-          hasWrites = true;
+          try {
+            await updateDoc(userRef, {
+              referralCode: myReferralCode,
+              xp: typeof resolvedProfile.xp === 'number' ? resolvedProfile.xp : 0,
+              level: typeof resolvedProfile.level === 'number' ? resolvedProfile.level : 1,
+              updatedAt: serverTimestamp(),
+            });
+            resolvedProfile = { ...resolvedProfile, referralCode: myReferralCode };
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        if (!walletSnap || !walletSnap.exists()) {
+          try {
+            await setDoc(walletRef, {
+              userId: firebaseUser.uid,
+              currency: 'DNex Coins',
+              balance: initialBalance,
+              totalCreditsReceived: initialBalance,
+              totalCreditsSpent: 0,
+              status: 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal
+          }
+        } else {
+          const wData = walletSnap.data() as WalletAccount;
+          if (typeof wData.balance === 'number' && wData.balance !== initialBalance) {
+            try {
+              await updateDoc(userRef, {
+                walletBalance: wData.balance,
+                updatedAt: serverTimestamp(),
+              });
+              resolvedProfile = { ...resolvedProfile, walletBalance: wData.balance };
+            } catch {
+              // Non-fatal
+            }
+          }
         }
       }
 
-      if (!walletSnap.exists()) {
-        batch.set(walletRef, {
-          userId: firebaseUser.uid,
-          currency: 'DNex Coins',
-          balance: initialBalance,
-          totalCreditsReceived: initialBalance,
-          totalCreditsSpent: 0,
-          status: 'Active',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        hasWrites = true;
-      } else {
-        const wData = walletSnap.data() as WalletAccount;
-        if (typeof wData.balance === 'number' && wData.balance !== initialBalance && userSnap.exists()) {
-          batch.update(userRef, {
-            walletBalance: wData.balance,
-            updatedAt: serverTimestamp(),
-          });
-          hasWrites = true;
-        }
-      }
-
-      const activeUsername = clampStr(
-        resolvedProfile.username || resolvedProfile.ign || defaultUsername,
-        40,
-      ) || defaultUsername;
-
+      // Phase B: Non-blocking auxiliary syncs (directory, rank profile, username index, referral code)
+      // Executed independently so an auxiliary rule mismatch never blocks user visibility or wallet setup.
+      const activeUsername =
+        clampStr(resolvedProfile.username || resolvedProfile.ign || defaultUsername, 40) ||
+        defaultUsername;
       const activePlayerCode = getDeeNexPlayerCode(firebaseUser.uid);
 
-      if (!dirSnap.exists()) {
-        batch.set(dirRef, {
-          uid: firebaseUser.uid,
-          playerCode: activePlayerCode,
-          username: activeUsername,
-          ign: clampStr(resolvedProfile.ign || '', 40),
-          displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
-          photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
-          isBanned: Boolean(resolvedProfile.isBanned),
-          updatedAt: serverTimestamp(),
-        });
-        hasWrites = true;
-      } else if (!dirSnap.data()?.playerCode) {
-        batch.update(dirRef, {
-          playerCode: activePlayerCode,
-          updatedAt: serverTimestamp(),
-        });
-        hasWrites = true;
+      try {
+        if (!dirSnap || !dirSnap.exists()) {
+          const dirPayload = {
+            uid: firebaseUser.uid,
+            playerCode: activePlayerCode,
+            username: activeUsername,
+            ign: clampStr(resolvedProfile.ign || '', 40),
+            displayName: clampStr(resolvedProfile.displayName || fallbackName, 80) || 'Arena Player',
+            photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500) || ASSETS.defaultAvatar,
+            isBanned: Boolean(resolvedProfile.isBanned),
+            updatedAt: serverTimestamp(),
+          };
+          try {
+            await setDoc(dirRef, dirPayload);
+          } catch {
+            const { playerCode: _omitted, ...legacyDirPayload } = dirPayload;
+            void _omitted;
+            await setDoc(dirRef, legacyDirPayload);
+          }
+        } else if (!dirSnap.data()?.playerCode) {
+          await updateDoc(dirRef, {
+            playerCode: activePlayerCode,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-fatal directory sync failure
       }
 
-      if (!rankSnap.exists() && firebaseUser.emailVerified) {
-        const initRank = buildInitialRankProfile({
-          uid: firebaseUser.uid,
-          displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
-          ign: clampStr(resolvedProfile.ign || '', 40),
-          username: activeUsername,
-          photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
-          seasonId: 'season_1',
-        });
-        batch.set(rankRef, {
-          ...initRank,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        hasWrites = true;
+      if ((!rankSnap || !rankSnap.exists()) && firebaseUser.emailVerified) {
+        try {
+          const initRank = buildInitialRankProfile({
+            uid: firebaseUser.uid,
+            displayName: clampStr(resolvedProfile.displayName || fallbackName, 80) || 'Arena Player',
+            ign: clampStr(resolvedProfile.ign || '', 40),
+            username: activeUsername,
+            photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500) || ASSETS.defaultAvatar,
+            seasonId: 'season_1',
+          });
+          await setDoc(rankRef, {
+            ...initRank,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal rank initialization failure
+        }
       }
 
-      if (hasWrites) {
-        await batch.commit();
-      }
-
-      // Register normalized lookup handle(s) & DeeNex Player ID outside critical batch if unclaimed
+      // Register normalized lookup handle(s) & DeeNex Player ID if unclaimed
       const handles = Array.from(
         new Set(
           [
@@ -1089,8 +1160,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               uid: firebaseUser.uid,
               username: activeUsername,
               ign: clampStr(resolvedProfile.ign || '', 40),
-              displayName: clampStr(resolvedProfile.displayName || fallbackName, 80),
-              photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500),
+              displayName: clampStr(resolvedProfile.displayName || fallbackName, 80) || 'Arena Player',
+              photoURL: clampStr(resolvedProfile.photoURL || safePhoto, 500) || ASSETS.defaultAvatar,
               updatedAt: serverTimestamp(),
             });
           }
@@ -1098,6 +1169,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           // Ignore handle collision cleanly
         }
       }
+
       // Register player's unique referral code lookup if unclaimed
       const activeRefCode = resolvedProfile.referralCode || myReferralCode;
       try {
@@ -1107,7 +1179,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           await setDoc(refCodeRef, {
             code: activeRefCode,
             ownerUid: firebaseUser.uid,
-            ownerName: clampStr(resolvedProfile.displayName || fallbackName, 80),
+            ownerName: clampStr(resolvedProfile.displayName || fallbackName, 80) || 'Arena Player',
             active: true,
             createdAt: serverTimestamp(),
           });
@@ -1188,6 +1260,20 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
     return () => unsub();
   }, [ensureUserDoc]);
+
+  // Self-healing guard: if a signed-in user is active without a users/{uid} document (e.g., transient or prior rule error), provision it once automatically
+  const healedMissingProfileUidsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!authReady || !user || userProfile !== null) return;
+    if (healedMissingProfileUidsRef.current.has(user.uid)) return;
+    const timer = window.setTimeout(() => {
+      healedMissingProfileUidsRef.current.add(user.uid);
+      void ensureUserDoc(user).catch((err) => {
+        console.error('Auto-heal profile failed:', err);
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [authReady, user, userProfile, ensureUserDoc]);
 
   // Live listener on current user's /admins/{uid} record
   useEffect(() => {
@@ -3500,6 +3586,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (userProfile?.isBanned) {
         throw new Error('Your account is currently suspended from tournament entry.');
       }
+      if (!userProfile) {
+        await ensureUserDoc(user).catch(() => undefined);
+      }
 
       const { tournament, playerName, ffUid, ign, mobileNumber, teamName, teammateUids } = payload;
       const regDocId = `${tournament.id}_${user.uid}`;
@@ -3704,7 +3793,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         handleFirestoreError(err, OperationType.WRITE, `registrations/${regDocId}`);
       }
     },
-    [user, userProfile, pushPermission, notificationPref],
+    [user, userProfile, pushPermission, notificationPref, ensureUserDoc],
   );
 
   const updateUserProfile = useCallback(
@@ -3717,6 +3806,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       phone: string;
     }) => {
       if (!user) throw new Error('Not signed in.');
+      if (!userProfile) {
+        await ensureUserDoc(user).catch(() => undefined);
+      }
       const cleanName = clampStr(updates.displayName, 80) || 'Arena Player';
       const cleanIgn = clampStr(updates.ign, 40);
       const cleanPhoto = clampStr(updates.photoURL, 500) || ASSETS.defaultAvatar;
@@ -3743,31 +3835,43 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         },
         { merge: true },
       );
-      batch.set(doc(db, 'player_directory', user.uid), {
-        uid: user.uid,
-        playerCode: getDeeNexPlayerCode(user.uid),
-        username: cleanUsername,
-        ign: cleanIgn,
-        displayName: cleanName,
-        photoURL: cleanPhoto,
-        isBanned: Boolean(userProfile?.isBanned),
-        updatedAt: serverTimestamp(),
-      });
-
-      const rankRef = doc(db, 'rank_profiles', user.uid);
-      const rankSnap = await getDoc(rankRef);
-      if (rankSnap.exists()) {
-        batch.update(rankRef, {
-          displayName: cleanName,
-          ign: cleanIgn,
-          username: cleanUsername,
-          photoURL: cleanPhoto,
-          updatedAt: serverTimestamp(),
-        });
-      }
 
       try {
         await batch.commit();
+
+        const dirPayload = {
+          uid: user.uid,
+          playerCode: getDeeNexPlayerCode(user.uid),
+          username: cleanUsername,
+          ign: cleanIgn,
+          displayName: cleanName,
+          photoURL: cleanPhoto,
+          isBanned: Boolean(userProfile?.isBanned),
+          updatedAt: serverTimestamp(),
+        };
+        try {
+          await setDoc(doc(db, 'player_directory', user.uid), dirPayload);
+        } catch {
+          const { playerCode: _omitted, ...legacyDirPayload } = dirPayload;
+          void _omitted;
+          await setDoc(doc(db, 'player_directory', user.uid), legacyDirPayload).catch(() => undefined);
+        }
+
+        try {
+          const rankRef = doc(db, 'rank_profiles', user.uid);
+          const rankSnap = await getDoc(rankRef);
+          if (rankSnap.exists()) {
+            await updateDoc(rankRef, {
+              displayName: cleanName,
+              ign: cleanIgn,
+              username: cleanUsername,
+              photoURL: cleanPhoto,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal rank sync
+        }
 
         const handles = Array.from(
           new Set(
@@ -3802,7 +3906,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
       }
     },
-    [user, userProfile, showToast],
+    [user, userProfile, showToast, ensureUserDoc],
   );
 
   const fetchRoomCredentials = useCallback(

@@ -3519,6 +3519,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       </p>
                       <p className="text-[11px] font-mono text-slate-500 break-all">
                         ID: <span className="text-slate-300">{playerCode}</span> · UID: {u.uid}
+                        {(u.createdAt || u.updatedAt) ? ` · Joined ${formatLogDateTime(u.createdAt || u.updatedAt).dateStr}` : ''}
                       </p>
                     </div>
 
