@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
+  ArrowUpDown,
   ArrowUpRight,
   Ban,
   BellRing,
   Calendar,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Coins,
@@ -22,11 +25,13 @@ import {
   KeyRound,
   LayoutDashboard,
   Lock,
+  Mail,
   Megaphone,
   Pencil,
   Play,
   Plus,
   QrCode,
+  RefreshCw,
   Search,
   Shield,
   ShieldAlert,
@@ -43,6 +48,14 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ASSETS, BANNER_PRESETS } from '../firebase';
 import { useArena } from '../context/ArenaContext';
+import { formatRankName } from '../utils/rankEngine';
+import { getDeeNexPlayerCode } from '../utils/rivalEngine';
+import {
+  AdminUserFilter,
+  AdminUserSortOrder,
+  filterAndSortAdminUsers,
+  paginateAdminUsers,
+} from '../utils/adminUsers';
 import { AdminRanksPanel } from './AdminRanksPanel';
 import { AdminReferralsMissionsPanel } from './AdminReferralsMissionsPanel';
 import { AdminRivalsPanel } from './AdminRivalsPanel';
@@ -54,6 +67,7 @@ import {
   LedgerTransaction,
   PaymentSession,
   PayoutStatus,
+  RankProfile,
   SecurityEvent,
   Tournament,
   TournamentMode,
@@ -136,6 +150,11 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     allPaymentSessions,
     allWithdrawalRequests,
     allUsers,
+    userEmailsByUid,
+    usersLoading,
+    usersError,
+    refreshAdminUsers,
+    rankProfiles,
     adminUids,
     allReferrals,
     allAdminRivalReports,
@@ -250,9 +269,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [extraKillUserId, setExtraKillUserId] = useState('');
   const [resSubmitting, setResSubmitting] = useState(false);
 
-  // Users search & Wallet Management state
+  // Users search, sorting, pagination & Wallet Management state
   const [userSearch, setUserSearch] = useState('');
-  const [userFilter, setUserFilter] = useState<'ALL' | 'ACTIVE' | 'ADMIN' | 'BANNED'>('ALL');
+  const [userFilter, setUserFilter] = useState<AdminUserFilter>('ALL');
+  const [userSort, setUserSort] = useState<AdminUserSortOrder>('newest');
+  const [userPage, setUserPage] = useState(1);
+  const [userPageSize, setUserPageSize] = useState(10);
+  const [manualRefreshingUsers, setManualRefreshingUsers] = useState(false);
   const [walletSearch, setWalletSearch] = useState('');
   const [walletTargetUid, setWalletTargetUid] = useState('');
   const [walletAction, setWalletAction] = useState<AdminWalletAction>('AdminCredit');
@@ -428,26 +451,42 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     });
   }, [tournaments, tourneySearch, tourneyStatusFilter, registrationsByTournament]);
 
-  const filteredUsers = useMemo(() => {
-    const q = userSearch.trim().toLowerCase();
-    return allUsers.filter((u) => {
-      const isUserAdmin = adminUids.includes(u.uid) || u.uid === user?.uid;
-      if (userFilter === 'ACTIVE' && u.isBanned) return false;
-      if (userFilter === 'BANNED' && !u.isBanned) return false;
-      if (userFilter === 'ADMIN' && !isUserAdmin) return false;
-      if (!q) return true;
-      const code = (u.uid || '').slice(0, 10).toLowerCase();
-      return (
-        (u.displayName || '').toLowerCase().includes(q) ||
-        (u.ign || '').toLowerCase().includes(q) ||
-        (u.username || '').toLowerCase().includes(q) ||
-        (u.ffUid || '').toLowerCase().includes(q) ||
-        (u.uid || '').toLowerCase().includes(q) ||
-        code.includes(q) ||
-        (u.referralCode || '').toLowerCase().includes(q)
-      );
-    });
-  }, [allUsers, userSearch, userFilter, adminUids, user]);
+  useEffect(() => {
+    if (section === 'users' && isAdmin) {
+      void refreshAdminUsers();
+    }
+  }, [section, isAdmin, refreshAdminUsers]);
+
+  useEffect(() => {
+    setUserPage(1);
+  }, [userSearch, userFilter, userSort, userPageSize]);
+
+  const rankByUserId = useMemo(() => {
+    const map = new Map<string, RankProfile>();
+    for (const rp of rankProfiles) {
+      if (rp.uid) map.set(rp.uid, rp);
+    }
+    return map;
+  }, [rankProfiles]);
+
+  const filteredUsers = useMemo(
+    () =>
+      filterAndSortAdminUsers({
+        users: allUsers,
+        adminUids,
+        currentUserUid: user?.uid,
+        userEmailsByUid,
+        filter: userFilter,
+        search: userSearch,
+        sortOrder: userSort,
+      }),
+    [allUsers, adminUids, user?.uid, userEmailsByUid, userFilter, userSearch, userSort],
+  );
+
+  const paginatedUsers = useMemo(
+    () => paginateAdminUsers(filteredUsers, userPage, userPageSize),
+    [filteredUsers, userPage, userPageSize],
+  );
 
   if (!user || !isAdmin) {
     return (
@@ -3417,15 +3456,20 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       {/* SECTION: USERS */}
       {section === 'users' && (
         <div className="space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Users className="w-5 h-5 text-blue-400" />
               <h2 className="font-display text-2xl font-bold text-white">
                 All Registered Users ({allUsers.length})
               </h2>
+              {(userSearch.trim() || userFilter !== 'ALL') && (
+                <span className="px-2.5 py-0.5 rounded-lg bg-blue-500/15 border border-blue-500/30 text-[11px] font-mono text-blue-300">
+                  {filteredUsers.length} matching
+                </span>
+              )}
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
               <div className="flex items-center gap-1 p-1 bg-[#0D101B] border border-slate-800 rounded-xl overflow-x-auto">
                 {(
                   [
@@ -3459,18 +3503,96 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 ))}
               </div>
 
-              <input
-                type="text"
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search name, @handle, IGN, or UID..."
-                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white w-full sm:w-64"
-              />
+              <button
+                type="button"
+                onClick={() => setUserSort((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
+                className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0D101B] border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                title="Toggle registration date sort order"
+              >
+                <ArrowUpDown className="w-3.5 h-3.5 text-blue-400" />
+                {userSort === 'newest' ? 'Newest First' : 'Oldest First'}
+              </button>
+
+              <div className="relative w-full sm:w-72">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search name, @handle, email, FF UID, or player ID..."
+                  className="min-h-[42px] pl-8 pr-3.5 py-2 rounded-xl bg-[#0D101B] border border-slate-800 text-xs text-white w-full"
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={usersLoading || manualRefreshingUsers}
+                onClick={async () => {
+                  setManualRefreshingUsers(true);
+                  try {
+                    await refreshAdminUsers();
+                  } finally {
+                    setManualRefreshingUsers(false);
+                  }
+                }}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-xs font-semibold text-blue-200 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${
+                    usersLoading || manualRefreshingUsers ? 'animate-spin' : ''
+                  }`}
+                />
+                {usersLoading || manualRefreshingUsers ? 'Refreshing...' : 'Refresh'}
+              </button>
             </div>
           </div>
 
+          {usersError && (
+            <div className="bg-red-500/10 border border-red-500/35 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-semibold text-red-200">
+                    Could not refresh the full registered users list
+                  </p>
+                  <p className="text-[11px] text-red-300/80 mt-0.5">{usersError}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshAdminUsers()}
+                className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-red-600/30 hover:bg-red-600/45 border border-red-500/40 text-xs font-semibold text-white cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl divide-y divide-slate-800/80">
-            {filteredUsers.length === 0 ? (
+            {usersLoading && allUsers.length === 0 ? (
+              <div className="p-10 text-center space-y-2.5">
+                <RefreshCw className="w-6 h-6 text-blue-400 animate-spin mx-auto" />
+                <p className="text-sm font-semibold text-white">Loading registered players...</p>
+                <p className="text-xs text-slate-400">
+                  Syncing user profiles, wallets, ranks, and contact emails from Firestore.
+                </p>
+              </div>
+            ) : allUsers.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <Users className="w-7 h-7 text-slate-500 mx-auto" />
+                <p className="text-sm font-semibold text-white">No registered players yet</p>
+                <p className="text-xs text-slate-400">
+                  Registered accounts will appear here automatically after Google Sign-In.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refreshAdminUsers()}
+                  className="mt-1 min-h-[36px] px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 cursor-pointer"
+                >
+                  Check Again
+                </button>
+              </div>
+            ) : paginatedUsers.totalCount === 0 ? (
               <div className="p-8 text-center space-y-2">
                 <p className="text-sm font-semibold text-white">No users match this filter</p>
                 <p className="text-xs text-slate-400">
@@ -3490,184 +3612,281 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                 )}
               </div>
             ) : (
-              filteredUsers.map((u) => {
+              paginatedUsers.pageItems.map((u) => {
                 const hasAdminDoc = adminUids.includes(u.uid);
                 const isSelfUser = u.uid === user.uid;
-                const liveBal = walletByUserId.get(u.uid)?.balance ?? u.walletBalance ?? 0;
-                const playerCode = (u.uid || '').slice(0, 10).toUpperCase();
-                return (
-                <div
-                  key={u.uid}
-                  className="p-4 space-y-3"
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
-                      <p className="text-sm font-semibold text-white flex flex-wrap items-center gap-1.5">
-                        <span>{u.displayName || 'Arena Player'}</span>
-                        {u.ign && <span className="text-blue-300 font-normal">({u.ign})</span>}
-                        {u.username && (
-                          <span className="text-xs font-mono text-slate-400">@{u.username}</span>
-                        )}
-                        {(hasAdminDoc || isSelfUser) && (
-                          <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-200 text-[10px] font-semibold">
-                            Admin
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-xs font-mono text-slate-400 tabular-nums">
-                        Wallet {liveBal.toLocaleString()} Coins · FF UID: {u.ffUid || 'Unlinked'} · Joined {u.totalJoined ?? 0} · Wins {u.totalWins ?? 0}
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-500 break-all">
-                        ID: <span className="text-slate-300">{playerCode}</span> · UID: {u.uid}
-                        {(u.createdAt || u.updatedAt) ? ` · Joined ${formatLogDateTime(u.createdAt || u.updatedAt).dateStr}` : ''}
-                      </p>
-                    </div>
+                const walletRec = walletByUserId.get(u.uid);
+                const liveBal = walletRec?.balance ?? u.walletBalance ?? 0;
+                const isWalletFrozen = walletRec?.status === 'Frozen';
+                const playerCode = getDeeNexPlayerCode(u.uid);
+                const email = userEmailsByUid[u.uid] || '';
+                const rankRec = rankByUserId.get(u.uid);
+                const rankLabel = rankRec
+                  ? `${formatRankName(rankRec.tier, rankRec.division, rankRec.legendRankPosition)} · ${rankRec.dr.toLocaleString()} DR`
+                  : 'Unranked';
+                const joinedLabel =
+                  u.createdAt || u.updatedAt
+                    ? formatLogDateTime(u.createdAt || u.updatedAt).dateStr
+                    : 'Not recorded';
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`text-xs font-semibold ${
-                        u.isBanned ? 'text-red-400' : 'text-emerald-400'
-                      }`}
-                    >
-                      {u.isBanned ? 'Suspended' : 'Active'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCreditUid((prev) => (prev === u.uid ? '' : u.uid));
-                        setInlineAction('AdminCredit');
-                        setCreditNote('Admin Coin Credit');
-                      }}
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-semibold text-amber-200 inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Coins className="w-3.5 h-3.5" />
-                      Adjust Coins
-                    </button>
-                    {!isSelfUser && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void setUserAdminAccess(u.uid, !hasAdminDoc)}
-                          className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                            hasAdminDoc
-                              ? 'bg-violet-500/20 hover:bg-violet-500/30 border-violet-500/40 text-violet-200'
-                              : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                return (
+                  <div key={u.uid} className="p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <img
+                          src={u.photoURL || ASSETS.defaultAvatar}
+                          alt={u.displayName || 'Player'}
+                          className="w-10 h-10 rounded-xl object-cover border border-slate-700/80 shrink-0 bg-[#070910]"
+                        />
+                        <div className="space-y-1 min-w-0">
+                          <p className="text-sm font-semibold text-white flex flex-wrap items-center gap-1.5">
+                            <span>{u.displayName || 'Arena Player'}</span>
+                            {u.ign && <span className="text-blue-300 font-normal">({u.ign})</span>}
+                            {u.username && (
+                              <span className="text-xs font-mono text-slate-400">@{u.username}</span>
+                            )}
+                            {(hasAdminDoc || isSelfUser) && (
+                              <span className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-200 text-[10px] font-semibold">
+                                Admin
+                              </span>
+                            )}
+                            {isWalletFrozen && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px] font-semibold">
+                                Wallet Frozen
+                              </span>
+                            )}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-slate-300 tabular-nums">
+                            <span className="text-amber-300 font-semibold">
+                              {liveBal.toLocaleString()} Coins
+                            </span>
+                            <span className="text-violet-300">Rank: {rankLabel}</span>
+                            <span className="text-slate-400">
+                              FF UID: {u.ffUid || 'Unlinked'}
+                            </span>
+                            <span className="text-slate-400">
+                              Matches {u.totalJoined ?? 0} · Wins {u.totalWins ?? 0}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono text-slate-500 break-all">
+                            {email && (
+                              <span className="inline-flex items-center gap-1 text-slate-300">
+                                <Mail className="w-3 h-3 text-blue-400 shrink-0" />
+                                {email}
+                              </span>
+                            )}
+                            <span>
+                              Player ID: <span className="text-slate-300">{playerCode}</span>
+                            </span>
+                            <span>UID: {u.uid}</span>
+                            <span>Registered: {joinedLabel}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <span
+                          className={`text-xs font-semibold ${
+                            u.isBanned ? 'text-red-400' : 'text-emerald-400'
                           }`}
                         >
-                          <Shield className="w-3.5 h-3.5" />
-                          {hasAdminDoc ? 'Revoke Admin' : 'Grant Admin'}
-                        </button>
+                          {u.isBanned ? 'Suspended' : 'Active'}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => void toggleUserBan(u.uid, !u.isBanned)}
-                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                          onClick={() => {
+                            setCreditUid((prev) => (prev === u.uid ? '' : u.uid));
+                            setInlineAction('AdminCredit');
+                            setCreditNote('Admin Coin Credit');
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-semibold text-amber-200 inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Ban className="w-3.5 h-3.5" />
-                          {u.isBanned ? 'Reinstate' : 'Suspend'}
+                          <Coins className="w-3.5 h-3.5" />
+                          Adjust Coins
                         </button>
-                        {confirmRemoveUid === u.uid ? (
-                          <div className="flex items-center gap-1.5">
+                        {!isSelfUser && (
+                          <>
                             <button
                               type="button"
-                              disabled={removingUid === u.uid}
-                              onClick={async () => {
-                                setRemovingUid(u.uid);
-                                try {
-                                  await deletePlayerAccount(u.uid);
-                                  setConfirmRemoveUid(null);
-                                } finally {
-                                  setRemovingUid(null);
-                                }
-                              }}
-                              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                              onClick={() => void setUserAdminAccess(u.uid, !hasAdminDoc, email || undefined)}
+                              className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                                hasAdminDoc
+                                  ? 'bg-violet-500/20 hover:bg-violet-500/30 border-violet-500/40 text-violet-200'
+                                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                              }`}
                             >
-                              {removingUid === u.uid ? 'Removing...' : 'Confirm Remove'}
+                              <Shield className="w-3.5 h-3.5" />
+                              {hasAdminDoc ? 'Revoke Admin' : 'Grant Admin'}
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmRemoveUid(null)}
-                              className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                              onClick={() => void toggleUserBan(u.uid, !u.isBanned)}
+                              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
                             >
-                              Cancel
+                              <Ban className="w-3.5 h-3.5" />
+                              {u.isBanned ? 'Reinstate' : 'Suspend'}
                             </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRemoveUid(u.uid)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-xs font-semibold text-red-300 inline-flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Remove Player
-                          </button>
+                            {confirmRemoveUid === u.uid ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={removingUid === u.uid}
+                                  onClick={async () => {
+                                    setRemovingUid(u.uid);
+                                    try {
+                                      await deletePlayerAccount(u.uid);
+                                      setConfirmRemoveUid(null);
+                                    } finally {
+                                      setRemovingUid(null);
+                                    }
+                                  }}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  {removingUid === u.uid ? 'Removing...' : 'Confirm Remove'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveUid(null)}
+                                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveUid(u.uid)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-xs font-semibold text-red-300 inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Remove Player
+                              </button>
+                            )}
+                          </>
                         )}
-                      </>
+                      </div>
+                    </div>
+
+                    {creditUid === u.uid && (
+                      <div className="p-3 rounded-xl bg-[#070910] border border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <select
+                          value={inlineAction}
+                          onChange={(e) => {
+                            const nextAct = e.target.value as AdminWalletAction;
+                            setInlineAction(nextAct);
+                            setCreditNote(
+                              nextAct === 'AdminCredit'
+                                ? 'Admin Coin Credit'
+                                : 'Admin Balance Correction',
+                            );
+                          }}
+                          className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#0D101B] border border-slate-800 text-xs text-white"
+                        >
+                          <option value="AdminCredit">+ Credit Coins</option>
+                          <option value="AdminCorrection">- Deduct / Correct</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          max={1000000}
+                          value={creditAmount}
+                          onChange={(e) => setCreditAmount(e.target.value)}
+                          placeholder="Coins"
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D101B] border border-slate-800 text-xs font-mono text-white sm:w-28"
+                        />
+                        <input
+                          type="text"
+                          value={creditNote}
+                          onChange={(e) => setCreditNote(e.target.value)}
+                          placeholder="Reason / Note"
+                          maxLength={160}
+                          className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D101B] border border-slate-800 text-xs text-white flex-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await adminUpdatePlayerCoins(
+                                u.uid,
+                                inlineAction,
+                                Number(creditAmount),
+                                creditNote,
+                              );
+                              setCreditUid('');
+                            } catch (err) {
+                              showToast(
+                                err instanceof Error ? err.message : 'Coin update failed.',
+                                'error',
+                              );
+                            }
+                          }}
+                          className="min-h-[38px] px-4 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+                        >
+                          {inlineAction === 'AdminCredit' ? 'Credit' : 'Deduct'}{' '}
+                          {(Number(creditAmount) || 0).toLocaleString()} Coins
+                        </button>
+                      </div>
                     )}
                   </div>
-                </div>
-
-                {creditUid === u.uid && (
-                  <div className="p-3 rounded-xl bg-[#070910] border border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <select
-                      value={inlineAction}
-                      onChange={(e) => {
-                        const nextAct = e.target.value as AdminWalletAction;
-                        setInlineAction(nextAct);
-                        setCreditNote(
-                          nextAct === 'AdminCredit'
-                            ? 'Admin Coin Credit'
-                            : 'Admin Balance Correction',
-                        );
-                      }}
-                      className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-[#0D101B] border border-slate-800 text-xs text-white"
-                    >
-                      <option value="AdminCredit">+ Credit Coins</option>
-                      <option value="AdminCorrection">- Deduct / Correct</option>
-                    </select>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000000}
-                      value={creditAmount}
-                      onChange={(e) => setCreditAmount(e.target.value)}
-                      placeholder="Coins"
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D101B] border border-slate-800 text-xs font-mono text-white sm:w-28"
-                    />
-                    <input
-                      type="text"
-                      value={creditNote}
-                      onChange={(e) => setCreditNote(e.target.value)}
-                      placeholder="Reason / Note"
-                      maxLength={160}
-                      className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0D101B] border border-slate-800 text-xs text-white flex-1"
-                    />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await adminUpdatePlayerCoins(
-                            u.uid,
-                            inlineAction,
-                            Number(creditAmount),
-                            creditNote,
-                          );
-                          setCreditUid('');
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : 'Coin update failed.', 'error');
-                        }
-                      }}
-                      className="min-h-[38px] px-4 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-violet-600 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
-                    >
-                      {inlineAction === 'AdminCredit' ? 'Credit' : 'Deduct'}{' '}
-                      {(Number(creditAmount) || 0).toLocaleString()} Coins
-                    </button>
-                  </div>
-                )}
-              </div>
-              );
-            })
+                );
+              })
             )}
           </div>
+
+          {paginatedUsers.totalCount > 0 && (
+            <div className="bg-[#0D101B] border border-slate-800/90 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs font-mono text-slate-400">
+                Showing{' '}
+                <span className="text-white font-semibold">
+                  {paginatedUsers.startIndex + 1}–{paginatedUsers.endIndex}
+                </span>{' '}
+                of{' '}
+                <span className="text-white font-semibold">{paginatedUsers.totalCount}</span>{' '}
+                users
+              </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-[11px] font-mono text-slate-400 inline-flex items-center gap-1.5">
+                  Per page
+                  <select
+                    value={userPageSize}
+                    onChange={(e) => setUserPageSize(Number(e.target.value) || 10)}
+                    className="min-h-[34px] px-2 py-1 rounded-lg bg-[#070910] border border-slate-800 text-xs text-white"
+                  >
+                    <option value={10}>10</option>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                  </select>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={paginatedUsers.safePage <= 1}
+                  onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+
+                <span className="text-xs font-mono text-slate-300 px-1.5">
+                  Page {paginatedUsers.safePage} / {paginatedUsers.totalPages}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={paginatedUsers.safePage >= paginatedUsers.totalPages}
+                  onClick={() =>
+                    setUserPage((p) => Math.min(paginatedUsers.totalPages, p + 1))
+                  }
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

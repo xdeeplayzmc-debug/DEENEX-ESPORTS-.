@@ -12,6 +12,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   increment,
   limit,
   onSnapshot,
@@ -155,6 +156,7 @@ import {
   validateRemoveRivalry,
   validateSendRivalRequest,
 } from '../utils/rivalEngine';
+import { mergeAdminUserRecords } from '../utils/adminUsers';
 
 const REMINDER_LEAD_MS = 5 * 60 * 1000; // 5 minutes before match start
 
@@ -202,6 +204,10 @@ interface ArenaContextValue {
   announcements: Announcement[];
   allRegistrations: Registration[];
   allUsers: UserProfile[];
+  userEmailsByUid: Record<string, string>;
+  usersLoading: boolean;
+  usersError: string | null;
+  refreshAdminUsers: () => Promise<void>;
   adminUids: string[];
   dataLoading: boolean;
   authBusy: boolean;
@@ -547,8 +553,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [allRegistrations, setAllRegistrations] = useState<Registration[]>([]);
   const [rawUsers, setRawUsers] = useState<UserProfile[]>([]);
   const [adminDirectoryUsers, setAdminDirectoryUsers] = useState<PlayerDirectoryEntry[]>([]);
+  const [userEmailsByUid, setUserEmailsByUid] = useState<Record<string, string>>({});
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
   const [adminUids, setAdminUids] = useState<string[]>([]);
   const [roomClockMs, setRoomClockMs] = useState<number>(() => Date.now());
+  const fetchedEmailUidsRef = useRef<Set<string>>(new Set());
+  const ensureUserInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
 
   // Competitive Rank System State
   const [rawRankProfiles, setRawRankProfiles] = useState<RankProfile[]>([]);
@@ -586,86 +597,18 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [allAdminRivalries, setAllAdminRivalries] = useState<RivalRelationship[]>([]);
   const [allAdminRivalReports, setAllAdminRivalReports] = useState<RivalReport[]>([]);
 
-  const allUsers = useMemo<UserProfile[]>(() => {
-    const merged = new Map<string, UserProfile>();
-
-    const dirByUid = new Map<string, PlayerDirectoryEntry>();
-    for (const d of adminDirectoryUsers) {
-      if (d.uid) dirByUid.set(d.uid, d);
-    }
-
-    const walletByUid = new Map<string, WalletAccount>();
-    for (const w of allWallets) {
-      if (w.userId) walletByUid.set(w.userId, w);
-    }
-
-    const rankByUid = new Map<string, RankProfile>();
-    for (const r of rawRankProfiles) {
-      if (r.uid) rankByUid.set(r.uid, r);
-    }
-
-    const regByUid = new Map<string, Registration>();
-    for (const reg of allRegistrations) {
-      if (reg.userId && !regByUid.has(reg.userId)) {
-        regByUid.set(reg.userId, reg);
-      }
-    }
-
-    for (const u of rawUsers) {
-      if (!u.uid) continue;
-      const w = walletByUid.get(u.uid);
-      const d = dirByUid.get(u.uid);
-      const rp = rankByUid.get(u.uid);
-      merged.set(u.uid, {
-        ...u,
-        displayName: u.displayName || d?.displayName || rp?.displayName || 'Arena Player',
-        username: u.username || d?.username || rp?.username || '',
-        ign: u.ign || d?.ign || rp?.ign || '',
-        ffUid: u.ffUid || '',
-        photoURL: u.photoURL || d?.photoURL || rp?.photoURL || ASSETS.defaultAvatar,
-        walletBalance: typeof w?.balance === 'number' ? w.balance : u.walletBalance ?? 0,
-        isBanned: Boolean(u.isBanned || d?.isBanned || rp?.isBanned),
-      });
-    }
-
-    const candidateUids = new Set<string>([
-      ...dirByUid.keys(),
-      ...walletByUid.keys(),
-      ...rankByUid.keys(),
-      ...regByUid.keys(),
-    ]);
-
-    for (const uid of candidateUids) {
-      if (!uid || merged.has(uid)) continue;
-      const d = dirByUid.get(uid);
-      const w = walletByUid.get(uid);
-      const rp = rankByUid.get(uid);
-      const reg = regByUid.get(uid);
-      merged.set(uid, {
-        uid,
-        displayName: d?.displayName || rp?.displayName || reg?.playerName || 'Arena Player',
-        username: d?.username || rp?.username || '',
-        ign: d?.ign || rp?.ign || reg?.ign || '',
-        ffUid: reg?.ffUid || '',
-        photoURL: d?.photoURL || rp?.photoURL || ASSETS.defaultAvatar,
-        walletBalance: typeof w?.balance === 'number' ? w.balance : 0,
-        totalJoined: 0,
-        totalWins: rp?.lifetimeWins || 0,
-        totalEarnings: 0,
-        isBanned: Boolean(d?.isBanned || rp?.isBanned),
-        createdAt: rp?.createdAt || w?.createdAt || reg?.createdAt || d?.updatedAt,
-        updatedAt: d?.updatedAt || w?.updatedAt || rp?.updatedAt,
-      });
-    }
-
-    return Array.from(merged.values()).sort((a, b) => {
-      const timeDiff =
-        (getTsMillis(b.createdAt) || getTsMillis(b.updatedAt)) -
-        (getTsMillis(a.createdAt) || getTsMillis(a.updatedAt));
-      if (timeDiff !== 0) return timeDiff;
-      return (a.displayName || '').localeCompare(b.displayName || '');
-    });
-  }, [rawUsers, adminDirectoryUsers, allWallets, rawRankProfiles, allRegistrations]);
+  const allUsers = useMemo<UserProfile[]>(
+    () =>
+      mergeAdminUserRecords({
+        rawUsers,
+        directoryUsers: adminDirectoryUsers,
+        wallets: allWallets,
+        rankProfiles: rawRankProfiles,
+        registrations: allRegistrations,
+        defaultAvatar: ASSETS.defaultAvatar,
+      }),
+    [rawUsers, adminDirectoryUsers, allWallets, rawRankProfiles, allRegistrations],
+  );
 
   const [toast, setToast] = useState<{ id: number; type: 'success' | 'error' | 'info'; message: string } | null>(
     null,
@@ -806,7 +749,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   // Bootstrap or sync user profile, wallet account, rank profile, and recipient directory on login
-  const ensureUserDoc = useCallback(async (firebaseUser: User) => {
+  const runEnsureUserDoc = useCallback(async (firebaseUser: User) => {
     const userRef = doc(db, 'users', firebaseUser.uid);
     const contactRef = doc(db, 'users', firebaseUser.uid, 'private', 'contact');
     const walletRef = doc(db, 'wallets', firebaseUser.uid);
@@ -822,8 +765,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     try {
-      const [userSnap, walletSnap, dirSnap, rankSnap] = await Promise.all([
+      const [userSnap, contactSnap, walletSnap, dirSnap, rankSnap] = await Promise.all([
         getDoc(userRef),
+        safeRead(() => getDoc(contactRef), null),
         safeRead(() => getDoc(walletRef), null),
         safeRead(() => getDoc(dirRef), null),
         safeRead(() => getDoc(rankRef), null),
@@ -1008,15 +952,52 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return profilePayload;
         };
 
+        const commitCoreProfileOnly = async () => {
+          await setDoc(userRef, {
+            ...baseNewProfile,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!contactSnap || !contactSnap.exists()) {
+            await setDoc(contactRef, {
+              userId: firebaseUser.uid,
+              email: clampStr(firebaseUser.email || '', 160),
+              phone: '',
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+          if (!walletSnap || !walletSnap.exists()) {
+            await setDoc(walletRef, {
+              userId: firebaseUser.uid,
+              currency: 'DNex Coins',
+              balance: 0,
+              totalCreditsReceived: 0,
+              totalCreditsSpent: 0,
+              status: 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+          return baseNewProfile;
+        };
+
         if (attributedReferrerUid) {
           try {
             resolvedProfile = await commitCoreNewUser(true);
           } catch {
-            // If referral doc validation fails for any reason, still guarantee user & wallet creation
-            resolvedProfile = await commitCoreNewUser(false);
+            try {
+              // If referral doc validation fails for any reason, still guarantee user & wallet creation
+              resolvedProfile = await commitCoreNewUser(false);
+            } catch {
+              resolvedProfile = await commitCoreProfileOnly();
+            }
           }
         } else {
-          resolvedProfile = await commitCoreNewUser(false);
+          try {
+            resolvedProfile = await commitCoreNewUser(false);
+          } catch {
+            resolvedProfile = await commitCoreProfileOnly();
+          }
         }
       } else {
         try {
@@ -1026,6 +1007,32 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         initialBalance =
           typeof resolvedProfile.walletBalance === 'number' ? resolvedProfile.walletBalance : 0;
+
+        const cleanEmail = clampStr(firebaseUser.email || '', 160);
+        if (!contactSnap || !contactSnap.exists()) {
+          try {
+            await setDoc(contactRef, {
+              userId: firebaseUser.uid,
+              email: cleanEmail,
+              phone: '',
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal contact sync
+          }
+        } else {
+          const contactData = contactSnap.data() as Partial<UserPrivateContact>;
+          if (cleanEmail && !contactData.email) {
+            try {
+              await updateDoc(contactRef, {
+                email: cleanEmail,
+                updatedAt: serverTimestamp(),
+              });
+            } catch {
+              // Non-fatal contact email backfill
+            }
+          }
+        }
 
         if (typeof resolvedProfile.walletBalance !== 'number') {
           try {
@@ -1192,6 +1199,22 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const ensureUserDoc = useCallback(
+    async (firebaseUser: User) => {
+      const existing = ensureUserInFlightRef.current.get(firebaseUser.uid);
+      if (existing) {
+        await existing;
+        return;
+      }
+      const task = runEnsureUserDoc(firebaseUser).finally(() => {
+        ensureUserInFlightRef.current.delete(firebaseUser.uid);
+      });
+      ensureUserInFlightRef.current.set(firebaseUser.uid, task);
+      await task;
+    },
+    [runEnsureUserDoc],
+  );
+
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -1232,6 +1255,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setAllRegistrations([]);
         setRawUsers([]);
         setAdminDirectoryUsers([]);
+        setUserEmailsByUid({});
+        setUsersLoading(false);
+        setUsersError(null);
+        fetchedEmailUidsRef.current.clear();
         setRatingHistory([]);
         setAllRatingHistory([]);
         setRankHistory([]);
@@ -1789,12 +1816,149 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [authReady, user, myRegistrations, tournaments, roomClockMs]);
 
+  const fetchAdminUserEmails = useCallback(
+    async (uids: string[], force = false) => {
+      if (!user || !isAdmin) return;
+      const validUidPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+      const targetUids = Array.from(new Set(uids)).filter(
+        (id) => validUidPattern.test(id) && (force || !fetchedEmailUidsRef.current.has(id)),
+      );
+      if (targetUids.length === 0) return;
+
+      for (const id of targetUids) {
+        fetchedEmailUidsRef.current.add(id);
+      }
+
+      const nextEmails: Record<string, string> = {};
+      const chunkSize = 20;
+      for (let i = 0; i < targetUids.length; i += chunkSize) {
+        const chunk = targetUids.slice(i, i + chunkSize);
+        const settled = await Promise.allSettled(
+          chunk.map(async (uid) => {
+            const snap = await getDoc(doc(db, 'users', uid, 'private', 'contact'));
+            if (!snap.exists()) return { uid, email: '' };
+            const data = snap.data() as Partial<UserPrivateContact>;
+            return { uid, email: typeof data.email === 'string' ? data.email : '' };
+          }),
+        );
+        for (const item of settled) {
+          if (item.status === 'fulfilled' && item.value.email) {
+            nextEmails[item.value.uid] = item.value.email;
+          }
+        }
+      }
+
+      if (Object.keys(nextEmails).length > 0) {
+        setUserEmailsByUid((prev) => ({ ...prev, ...nextEmails }));
+      }
+    },
+    [user, isAdmin],
+  );
+
+  const refreshAdminUsers = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    setUsersLoading(true);
+    setUsersError(null);
+    try {
+      const [usersRes, dirRes, walletsRes, ranksRes, adminsRes] = await Promise.allSettled([
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'player_directory')),
+        getDocs(collection(db, 'wallets')),
+        getDocs(collection(db, 'rank_profiles')),
+        getDocs(collection(db, 'admins')),
+      ]);
+
+      if (usersRes.status === 'rejected') {
+        throw usersRes.reason;
+      }
+
+      const nextUsers = usersRes.value.docs.map((d) => {
+        const raw = d.data() as Partial<UserProfile>;
+        return {
+          ...raw,
+          uid: raw.uid || d.id,
+          displayName: raw.displayName || 'Arena Player',
+          username: raw.username || '',
+          ign: raw.ign || '',
+          ffUid: raw.ffUid || '',
+          photoURL: raw.photoURL || ASSETS.defaultAvatar,
+          walletBalance: typeof raw.walletBalance === 'number' ? raw.walletBalance : 0,
+          totalJoined: typeof raw.totalJoined === 'number' ? raw.totalJoined : 0,
+          totalWins: typeof raw.totalWins === 'number' ? raw.totalWins : 0,
+          totalEarnings: typeof raw.totalEarnings === 'number' ? raw.totalEarnings : 0,
+          isBanned: Boolean(raw.isBanned),
+        } as UserProfile;
+      });
+      setRawUsers(nextUsers);
+
+      const discoveredUids = new Set<string>(nextUsers.map((u) => u.uid).filter(Boolean));
+
+      if (dirRes.status === 'fulfilled') {
+        const nextDir = dirRes.value.docs.map((d) => {
+          const raw = d.data() as Partial<PlayerDirectoryEntry>;
+          const uid = raw.uid || d.id;
+          if (uid) discoveredUids.add(uid);
+          return {
+            uid,
+            playerCode: raw.playerCode || getDeeNexPlayerCode(uid),
+            username: raw.username || '',
+            ign: raw.ign || '',
+            displayName: raw.displayName || 'Arena Player',
+            photoURL: raw.photoURL || ASSETS.defaultAvatar,
+            isBanned: Boolean(raw.isBanned),
+            updatedAt: raw.updatedAt,
+          };
+        });
+        setAdminDirectoryUsers(nextDir);
+      }
+
+      if (walletsRes.status === 'fulfilled') {
+        const list = walletsRes.value.docs.map((d) => {
+          discoveredUids.add(d.id);
+          return { ...(d.data() as WalletAccount), userId: d.id };
+        });
+        list.sort((a, b) => getTsMillis(b.updatedAt) - getTsMillis(a.updatedAt));
+        setAllWallets(list);
+      }
+
+      if (ranksRes.status === 'fulfilled') {
+        setRawRankProfiles(
+          ranksRes.value.docs.map((d) => {
+            discoveredUids.add(d.id);
+            return { ...(d.data() as RankProfile), uid: d.id };
+          }),
+        );
+      }
+
+      if (adminsRes.status === 'fulfilled') {
+        setAdminUids(adminsRes.value.docs.map((d) => d.id));
+      }
+
+      await fetchAdminUserEmails(Array.from(discoveredUids), true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to load registered users.';
+      setUsersError(msg);
+      console.error('Admin user refresh failed:', err);
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [user, isAdmin, fetchAdminUserEmails]);
+
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin || allUsers.length === 0) return;
+    void fetchAdminUserEmails(allUsers.map((u) => u.uid));
+  }, [authReady, user, isAdmin, allUsers, fetchAdminUserEmails]);
+
   // Admin-only listeners
   useEffect(() => {
     if (!authReady || !user || !isAdmin) {
       setAdminUids([]);
       setRawUsers([]);
       setAdminDirectoryUsers([]);
+      setUserEmailsByUid({});
+      setUsersLoading(false);
+      setUsersError(null);
+      fetchedEmailUidsRef.current.clear();
       setAdminWalletLogs([]);
       setAdminAuditLogs([]);
       setSecurityEvents([]);
@@ -1804,6 +1968,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setAllWithdrawalRequests([]);
       return;
     }
+
+    setUsersLoading(true);
+    setUsersError(null);
 
     const unsubAllReg = onSnapshot(
       collection(db, 'registrations'),
@@ -1837,8 +2004,14 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             } as UserProfile;
           }),
         );
+        setUsersLoading(false);
+        setUsersError(null);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users'),
+      (err) => {
+        console.error('Failed listening to users collection:', err);
+        setUsersLoading(false);
+        setUsersError(err instanceof Error ? err.message : 'Failed to load users from Firestore.');
+      },
     );
 
     const unsubAdminDirectory = onSnapshot(
@@ -1864,7 +2037,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     const unsubAllWallets = onSnapshot(
-      query(collection(db, 'wallets'), limit(1000)),
+      collection(db, 'wallets'),
       (snap) => {
         const list = snap.docs.map((d) => ({ ...(d.data() as WalletAccount), userId: d.id }));
         list.sort((a, b) => getTsMillis(b.updatedAt) - getTsMillis(a.updatedAt));
@@ -2278,7 +2451,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const signInWithGoogle = useCallback(async () => {
     setAuthBusy(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user) {
+        await ensureUserDoc(cred.user);
+      }
       showToast('Signed in to DEENEX ESPORTS.', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-in failed.';
@@ -2288,7 +2464,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } finally {
       setAuthBusy(false);
     }
-  }, [showToast]);
+  }, [ensureUserDoc, showToast]);
 
   const logout = useCallback(async () => {
     await signOut(auth);
@@ -3572,6 +3748,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (adminUids.includes(targetUid)) {
           await deleteDoc(doc(db, 'admins', targetUid)).catch(() => undefined);
         }
+        fetchedEmailUidsRef.current.delete(targetUid);
+        setUserEmailsByUid((prev) => {
+          if (!(targetUid in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetUid];
+          return next;
+        });
         showToast('Player record removed.', 'info');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `users/${targetUid}`);
@@ -7400,6 +7583,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         announcements,
         allRegistrations,
         allUsers,
+        userEmailsByUid,
+        usersLoading,
+        usersError,
+        refreshAdminUsers,
         adminUids,
         dataLoading,
         authBusy,
