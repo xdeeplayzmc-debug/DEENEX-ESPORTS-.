@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   DEMO_QR_DURATION_SECONDS,
   MAX_SESSION_COINS,
@@ -388,3 +390,28 @@ test('12. Incorrect transaction statuses and immutable post-completion mutations
   assert.equal(userApprovingSelf.ok, false);
   assert.equal(userApprovingSelf.eventType, 'UnauthorizedAccess');
 });
+
+test('13. Non-admin tournament join handles non-existent registration get & keeps reminders non-blocking', () => {
+  const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  const arenaSrc = fs.readFileSync(path.resolve('src/context/ArenaContext.tsx'), 'utf8');
+
+  // Guard against resource == null crashes when non-admin calls tx.get(regRef) before joining
+  assert.match(
+    rulesSrc,
+    /match \/registrations\/\{registrationId\}[\s\S]*resource == null && registrationId\.matches\('\^\.\+_' \+ request\.auth\.uid \+ '\$'\)/,
+  );
+  assert.match(
+    rulesSrc,
+    /match \/transactions\/\{txId\}[\s\S]*resource == null/,
+  );
+  assert.match(
+    rulesSrc,
+    /match \/missionClaims\/\{claimId\}[\s\S]*resource == null/,
+  );
+
+  // Registration auto-approves immediately and keeps reminder scheduling outside atomic transaction
+  assert.match(arenaSrc, /status:\s*'Approved'\s*as\s*RegistrationStatus/);
+  assert.match(arenaSrc, /const existingRemSnap = await getDoc\(reminderRef\)/);
+  assert.match(arenaSrc, /needsProfileSync/);
+});
+

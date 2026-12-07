@@ -1625,7 +1625,16 @@ service cloud.firestore {
 
     // Unified immutable DNex Coins transactions ledger
     match /transactions/{txId} {
-      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow get: if isValidId(txId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          (resource == null && (
+            txId.matches('^entry_.+_' + request.auth.uid + '$') ||
+            txId.matches('^mc_' + request.auth.uid + '_.+$')
+          )) ||
+          (resource != null && existing().userId == request.auth.uid)
+        ))
+      );
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedEmail() &&
         isValidId(txId) &&
@@ -1730,7 +1739,7 @@ service cloud.firestore {
 
     // 2-minute Non-Payable Demo QR Payment Sessions
     match /payment_sessions/{sessionId} {
-      allow get: if isValidId(sessionId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow get: if isValidId(sessionId) && (isAdmin() || (isSignedIn() && resource != null && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedEmail() &&
         isValidId(sessionId) &&
@@ -1791,7 +1800,7 @@ service cloud.firestore {
 
     // Simulation-Only Withdrawal Requests (no real bank or UPI payout)
     match /withdrawal_requests/{requestId} {
-      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && resource != null && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedEmail() &&
         isValidId(requestId) &&
@@ -1973,7 +1982,13 @@ service cloud.firestore {
 
     // Tournament registrations with atomic coin balance & entry requirement enforcement
     match /registrations/{registrationId} {
-      allow get: if isValidId(registrationId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow get: if isValidId(registrationId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          (resource == null && registrationId.matches('^.+_' + request.auth.uid + '$')) ||
+          (resource != null && existing().userId == request.auth.uid)
+        ))
+      );
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedEmail() &&
         isValidId(registrationId) &&
@@ -2132,7 +2147,7 @@ service cloud.firestore {
 
     // Immutable DeeNex Rating (DR) ledger preventing duplicate match result processing
     match /rating_history/{entryId} {
-      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && resource != null && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isAdmin() &&
         isValidId(entryId) &&
@@ -2145,7 +2160,7 @@ service cloud.firestore {
 
     // Immutable rank promotion/demotion milestones
     match /rank_history/{entryId} {
-      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && resource != null && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isAdmin() &&
         isValidId(entryId) &&
@@ -2254,7 +2269,10 @@ service cloud.firestore {
     match /referrals/{referralId} {
       allow get: if isValidId(referralId) && (
         isAdmin() ||
-        (isSignedIn() && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
+        (isSignedIn() && (
+          (resource == null && referralId == request.auth.uid) ||
+          (resource != null && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
+        ))
       );
       allow list: if isAdmin() || (
         isSignedIn() &&
@@ -2340,7 +2358,10 @@ service cloud.firestore {
     match /missionProgress/{progressId} {
       allow get: if isValidId(progressId) && (
         isAdmin() ||
-        (isSignedIn() && existing().userId == request.auth.uid)
+        (isSignedIn() && (
+          (resource == null && progressId.matches('^mp_' + request.auth.uid + '_.+$')) ||
+          (resource != null && existing().userId == request.auth.uid)
+        ))
       );
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create, update: if isAdmin() &&
@@ -2355,7 +2376,10 @@ service cloud.firestore {
     match /missionClaims/{claimId} {
       allow get: if isValidId(claimId) && (
         isAdmin() ||
-        (isSignedIn() && existing().userId == request.auth.uid)
+        (isSignedIn() && (
+          (resource == null && claimId.matches('^mc_' + request.auth.uid + '_.+$')) ||
+          (resource != null && existing().userId == request.auth.uid)
+        ))
       );
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedEmail() &&
@@ -2630,7 +2654,7 @@ service cloud.firestore {
 
     // Verified H2H match records (strictly Admin/Server-created from verified match results only)
     match /rival_match_records/{recordId} {
-      allow get: if isValidId(recordId) && (isAdmin() || existing().status == 'Verified');
+      allow get: if isValidId(recordId) && (isAdmin() || (resource != null && existing().status == 'Verified'));
       allow list: if isAdmin() || resource.data.status == 'Verified';
       allow create: if isAdmin() &&
         isValidId(recordId) &&
@@ -2680,7 +2704,7 @@ service cloud.firestore {
     match /rival_reports/{reportId} {
       allow get: if isValidId(reportId) && (
         isAdmin() ||
-        (isSignedIn() && existing().reporterUid == request.auth.uid)
+        (isSignedIn() && resource != null && existing().reporterUid == request.auth.uid)
       );
       allow list: if isAdmin() || (isSignedIn() && resource.data.reporterUid == request.auth.uid);
       allow create: if isVerifiedEmail() &&

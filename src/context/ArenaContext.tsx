@@ -1046,6 +1046,19 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         }
 
+        if (resolvedProfile.username && resolvedProfile.username.length > 40) {
+          try {
+            const fixedUsername = clampStr(resolvedProfile.username, 40);
+            await updateDoc(userRef, {
+              username: fixedUsername,
+              updatedAt: serverTimestamp(),
+            });
+            resolvedProfile = { ...resolvedProfile, username: fixedUsername };
+          } catch {
+            // Non-fatal
+          }
+        }
+
         if (!resolvedProfile.referralCode) {
           try {
             await updateDoc(userRef, {
@@ -3769,7 +3782,14 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (userProfile?.isBanned) {
         throw new Error('Your account is currently suspended from tournament entry.');
       }
-      if (!userProfile) {
+      const needsProfileSync =
+        !userProfile ||
+        (userProfile.username || '').length > 40 ||
+        typeof userProfile.walletBalance !== 'number' ||
+        (walletAccount &&
+          typeof walletAccount.balance === 'number' &&
+          walletAccount.balance !== userProfile.walletBalance);
+      if (needsProfileSync) {
         await ensureUserDoc(user).catch(() => undefined);
       }
 
@@ -3781,7 +3801,10 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const walletRef = doc(db, 'wallets', user.uid);
       const reminderRef = doc(db, 'users', user.uid, 'reminders', tournament.id);
 
-      const cleanCode = `DNX-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const codeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      const cleanCode = `DNX-${Array.from({ length: 6 }, () =>
+        codeAlphabet.charAt(Math.floor(Math.random() * codeAlphabet.length)),
+      ).join('')}`;
       const cleanTeammates =
         tournament.mode === 'SOLO'
           ? []
@@ -3877,18 +3900,6 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             walletBalance: nextBalance,
             updatedAt: serverTimestamp(),
           });
-          tx.set(reminderRef, {
-            id: freshTourney.id,
-            userId: user.uid,
-            tournamentId: freshTourney.id,
-            tournamentTitle: clampStr(freshTourney.title, 100),
-            matchStartTimestamp: freshTourney.startTimestamp,
-            leadMinutes: 5,
-            channel: pushActive ? 'push' : 'in_app',
-            status: 'Scheduled',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
 
           if (entryFee > 0) {
             if (freshWallet) {
@@ -3936,6 +3947,26 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
 
         try {
+          const existingRemSnap = await getDoc(reminderRef);
+          if (!existingRemSnap.exists()) {
+            await setDoc(reminderRef, {
+              id: tournament.id,
+              userId: user.uid,
+              tournamentId: tournament.id,
+              tournamentTitle: clampStr(tournament.title, 100),
+              matchStartTimestamp: tournament.startTimestamp,
+              leadMinutes: 5,
+              channel: pushActive ? 'push' : 'in_app',
+              status: 'Scheduled',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-fatal reminder schedule failure
+        }
+
+        try {
           await updateDoc(userRef, {
             ign: clampStr(ign, 40),
             ffUid: ffUid.trim(),
@@ -3969,14 +4000,15 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             err.message.includes('slots are full') ||
             err.message.includes('already ended') ||
             err.message.includes('frozen') ||
-            err.message.includes('suspended'))
+            err.message.includes('suspended') ||
+            err.message.includes('not initialized'))
         ) {
           throw err;
         }
         handleFirestoreError(err, OperationType.WRITE, `registrations/${regDocId}`);
       }
     },
-    [user, userProfile, pushPermission, notificationPref, ensureUserDoc],
+    [user, userProfile, walletAccount, pushPermission, notificationPref, ensureUserDoc],
   );
 
   const updateUserProfile = useCallback(
